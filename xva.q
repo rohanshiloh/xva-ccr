@@ -117,6 +117,8 @@ system"l ad.q"; system"l var.q";
 .xva.CSB:([ns:`ACME`BOREAL`CORVO] bucket:3 2 7; cq:`IG`IG`HY; rw:.03 .05 .12);
 .xva.gam:{[a;b] $[a=b;0f;(2 3)~(min a,b;max a,b);.05;0f]}                    / cross-bucket: 2-3 5%, 2-7 and 3-7 0%
 .xva.jac:{[zp;sp] flip {[zp;sp;j] e:1e-6*j=til 3; (.xva.strip[zp;sp+e]-.xva.strip[zp;sp-e])%2e-6}[zp;sp] each til 3}  / dh/ds
+.xva.cs01b:{[th;ns;j] sp:.xva.CDS ns; e:1e-4*j=til 3;                         / CS01 the slow way: bump a spread, re-strip, reprice
+  f:{[th;ns;sp] .ad.val[.xva.f1 ns;@[th;.xva.HIX ns;:;.xva.strip[.xva.ZR;sp]]]}[th;ns]; .5*(f sp+e)-f sp-e}
 .xva.cs:{[g;J] {[g;J;c] (flip J c) mmu g .xva.HIX c}[g;J] each .xva.NS}        / CVA per unit spread, by tenor
 .xva.sacva:{[g;J] ws:.xva.IRW*4#g; kir:sqrt ws mmu .xva.IRC mmu ws; kfx:abs .xva.FXW*g[4]*.xva.S0;
   w:(exec rw from .xva.CSB)*.xva.cs[g;J]; C:.9+.1*{x=/:x} til 3;               / tenor correlation 90%

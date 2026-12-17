@@ -19,7 +19,7 @@ Read the paper: [rohanshiloh.github.io/xva-ccr/xVA.html](https://rohanshiloh.git
 |---|---|
 | `xVA.html` | The paper, with interactive figures, the source and the labs |
 | `xva.q` | The library: simulation, book, credit, exposure, CVA on the tape, wrong-way risk, SA-CVA, oversight |
-| `dump.q` | 30 tests, each PASS or FAIL |
+| `dump.q` | 33 tests, each PASS or FAIL |
 | `mirror.py` | `xva.q` in NumPy, with the tape in Python; every number in the paper comes from it |
 | `xva_check.py` | q against NumPy, QuantLib and the mirror, through PyKX |
 
@@ -40,7 +40,7 @@ cd ~/Code/xva-ccr && python3 xva_check.py
 
 ## Status
 
-`q dump.q` passes all 30 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
+`q dump.q` passes all 33 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
 
 ## Related
 
