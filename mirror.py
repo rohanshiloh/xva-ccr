@@ -346,6 +346,15 @@ def cre22(t):                                                                   
     return max(0., t['lent']*(1 + t['hsup']*sc) - t['coll'])
 def sftcva(ee): return (1 - REC)*ee*(1 - math.exp(-SFTH))                     # one year, rolled, EE flat
 
+# ======================= settlement: the receivable on delivery day =======================
+# Without payment-versus-payment the bank can pay its leg and not yet receive the other: the whole receivable is at risk
+# for the settlement window. With PvP (CLS) only the mark-to-market is. Nominal amounts on the day, from the paths.
+def settle(tr):
+    T = tr['T']; k = int(np.searchsorted(GRID, T - 1e-9)); S = S0*math.exp(-RF*T)/math.exp(lnP0(ZR, [T])[0])*FXF[JG[k]]
+    rec = tr['nt']*S if tr['side'] > 0 else np.full(N, tr['nt']*tr['k'])           # buying EUR: receive euros; selling: dollars
+    mtm = np.maximum(tr['side']*tr['nt']*(S - tr['k']), 0); m = math.ceil(N*.975 - 1e-9) - 1
+    return dict(T=T, EE=float(rec.mean()), PFE=float(np.sort(rec)[m]), pvpEE=float(mtm.mean()), pvpPFE=float(np.sort(mtm)[m]))
+
 if __name__ == '__main__':
     R = {}; th = theta()
     # the martingale checks: the simulation prices today's curve and today's FX forward
@@ -458,6 +467,8 @@ if __name__ == '__main__':
     R['cre22'] = {t['id']: cre22(t) for t in SFT}; R['sftcva'] = sftcva(R['sft']['DOVER']['EE'])
     R['sftrwa'] = SFTRW*sum(R['cre22'].values())
     print('sft', R['sft']); print('sft stress', R['sft_stress']); print('suff', R['suff']); print('cre22', R['cre22'], 'cva', R['sftcva'], 'rwa', R['sftrwa'])
+    # settlement
+    R['settle'] = {t['id']: dict(ns=t['ns'], **settle(t)) for t in TR if t['typ'] == 'fxf'}; print('settle', R['settle'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k
     VV = {c: nsvals(th, c) for c in NS}
     D = {c: dict(V=np.round(VV[c][JG][:, :300]/1e3).astype(int).tolist(), L={d: np.round(VV[c][JL[d]][:, :300]/1e3).astype(int).tolist() for d in DAYS}) for c in NS}

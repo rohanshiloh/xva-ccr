@@ -72,6 +72,10 @@ th1:.xva.theta[.xva.ZR+.0008;.xva.S0*.985;.xva.CDS+`ACME`BOREAL`CORVO!.0015 .000
 .t.run["SFT: the loan's margin does not";{s:.xva.suff 1; $[s[`ratio]<1;abs 0.08524620125516824-s`move99;1f]};1e-12];
 .t.run["SFT: CRE22 exposure of the loan";{abs 1828427.1247461885-.xva.cre22 .xva.SFT 1};1e-6];
 .t.run["SFT: bonds -10%, stock +20%";{abs 7102826.96676933-.xva.sfts[-.1 .2][`DOVER;`EE]};1e-6];
+.t.run["settlement: ACME's euros on delivery day";{abs 22530378.015336584-.xva.settle[first select from .xva.TR where id=`FX1]`EE};1e-6];
+.t.run["settlement: CORVO's PFE 97.5%";{abs 46268797.755199865-.xva.settle[first select from .xva.TR where id=`FX3]`PFE};1e-6];
+.t.run["settlement: BOREAL's dollars are fixed";{s:.xva.settle first select from .xva.TR where id=`FX2; abs 44.8e6-s`PFE};1e-6];
+.t.run["settlement: PvP leaves only the MTM";{r:{.xva.settle x} each select from .xva.TR where typ=`fxf; $[all r[`pvpEE]<.1*r`EE;0f;1f]};0];
 .t.run["limits: ACME breaches both, nobody else";{l:.xva.limits[th;L 1;J]; $[(100b~l`pfeBreach)&100b~l`cs01Breach;0f;1f]};0];
 .t.run["run ID: the cube is `mc.s17.hw05";{$[`mc.s17.hw05~first exec axis from .xva.cube[th;`ACME];0f;1f]};0];
 .t.run["the VaR roll refuses two Monte Carlo seeds";{X:1#.xva.cube[th;`ACME]; r:@[.var.roll[;enlist`ns];X,update axis:`mc.s19.hw05 from X;{x}]; $[r~"axis";0f;1f]};0];

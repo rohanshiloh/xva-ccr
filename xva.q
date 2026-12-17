@@ -165,6 +165,12 @@ system"l ad.q"; system"l var.q";
 .xva.cre22:{[t] sc:sqrt .xva.SFTD%10; $[`repo=t`kind;0f|t[`lent]-t[`coll]*1-t[`hsup]*sc;0f|(t[`lent]*1+t[`hsup]*sc)-t`coll]}
 .xva.sftcva:{[ee] (1-.xva.REC)*ee*1-exp neg .xva.SFTH}                          / one year, rolled, EE flat
 
+/ ======================= settlement: the receivable on delivery day =======================
+/ Without payment-versus-payment the whole receivable is at risk for the settlement window; with PvP (CLS) only the MTM.
+.xva.settle:{[tr] T:tr`T; k:.xva.GRID binr T-1e-9; S:(.xva.S0*exp neg .xva.RF*T)*.xva.FXF[.xva.JG k]%exp first .xva.lnP0[.xva.ZR;T];
+  rec:$[0<tr`side;tr[`nt]*S;.xva.N#tr[`nt]*tr`k]; mtm:0f|tr[`side]*tr[`nt]*S-tr`k; m:-1+.var.m[.025;.xva.N];
+  `T`EE`PFE`pvpEE`pvpPFE!(T;avg rec;asc[rec] m;avg mtm;asc[mtm] m)}
+
 / ======================= SA-CVA: MAR50, delta only, no hedges =======================
 .xva.IRW:.0111 .0093 .0074 .0074; .xva.FXW:.11;                               / 1y 2y 5y 10y; FX
 .xva.IRC:(1 .91 .72 .55;.91 1 .87 .72;.72 .87 1 .91;.55 .72 .91 1f);
