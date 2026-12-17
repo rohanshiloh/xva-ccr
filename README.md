@@ -2,7 +2,7 @@
 
 **[Exposure Paths and the Price of a Counterparty, in q/KDB+](https://rohanshiloh.github.io/xva-ccr/xVA.html)**
 
-Part II of **The Risk Trilogy: Day, Life & Order in q/KDB+**: I. Day, [*Market Risk VaR*](https://rohanshiloh.github.io/var-agg/) · II. Life, this paper · III. Order, *Pre-Trade Risk* (forthcoming). Built on [*Automatic Differentiation*](https://rohanshiloh.github.io/autodiff-q/). VaR is a quantile of one P&L over historical days. xVA is an expectation over every future date, on Monte Carlo paths. This repo builds it in pure q:
+Part II of **The Risk Trilogy: Day, Life & Order in q/KDB+**: I. Day, [*Market Risk VaR*](https://rohanshiloh.github.io/var-agg/) · II. Life, this paper · III. Order, [*Pre-Trade Risk*](https://rohanshiloh.github.io/Pre-Trade-Risk/). Built on [*Automatic Differentiation*](https://rohanshiloh.github.io/autodiff-q/). VaR is a quantile of one P&L over historical days. xVA is an expectation over every future date, on Monte Carlo paths. This repo builds it in pure q:
 
 - Hull–White rates and GBM EURUSD, simulated exactly on a quarterly grid with a 10-day margin-of-risk twin
 - swaps and FX forwards in three netting sets, two of them under CSAs (threshold, MTA, MPoR)
