@@ -8,9 +8,9 @@ system"l ad.q"; system"l var.q";
 .xva.ZT:1 2 5 10f; .xva.ZR:.036 .034 .033 .034;                               / zero-rate pillars, linear, flat ends
 .xva.S0:1.10; .xva.RF:.022; .xva.SIGS:.09; .xva.RHO:-.25;                      / EURUSD, EUR rate, FX vol, FX-rates corr
 .xva.A:.05; .xva.SIG:.01;                                                      / Hull-White mean reversion and vol
-.xva.N:2000; .xva.K:20; .xva.TAU:.25; .xva.DEL:10%250;                         / paths, quarters, accrual, MPoR of 10 days
-.xva.GRID:.xva.TAU*1+til .xva.K; .xva.U:asc .xva.GRID,.xva.GRID-.xva.DEL;     / sim times: t-d, t, t+.25-d, t+.25 ...
-.xva.JG:1+2*til .xva.K; .xva.JL:2*til .xva.K;                                  / where t_k and t_k-d sit in U
+.xva.N:2000; .xva.K:20; .xva.TAU:.25; .xva.DAYS:10 20 30 40;                / paths, quarters, accrual, margin periods simulated
+.xva.GRID:.xva.TAU*1+til .xva.K; .xva.U:asc .xva.GRID,raze .xva.GRID-/:.xva.DAYS%250;   / t_k and its lags
+.xva.JG:.xva.U?.xva.GRID; .xva.JL:.xva.DAYS!{.xva.U?.xva.GRID-x%250} each .xva.DAYS;   / where they sit in U
 
 .xva.wz:{[t] t:(),t; tt:.xva.ZT[0]|.xva.ZT[3]&t; j:0|2&.xva.ZT bin tt;     / weights on the four pillars
   f:(tt-.xva.ZT j)%.xva.ZT[j+1]-.xva.ZT j; {[j;f] @[4#0f;j,j+1;:;(1-f;f)]}'[j;f]}
@@ -26,7 +26,8 @@ system"l ad.q"; system"l var.q";
   ((x*e)+e1;I+(x*b)+e2;W+(sqrt d)*(.xva.RHO*Z[0;j])+(sqrt 1-.xva.RHO*.xva.RHO)*Z[2;j];.xva.U j)}
 .xva.sim:{[seed] M:count .xva.U; Z:.xva.N cut/: (M*.xva.N) cut .var.z[seed;3*M*.xva.N];
   .xva.step[Z]\[(.xva.N#0f;.xva.N#0f;.xva.N#0f;0f);til M]}
-.xva.load:{[seed] S:.xva.sim seed; .xva.X:S[;0]; .xva.I:S[;1]; .xva.W:S[;2]; vi:.xva.VI .xva.U;
+.xva.load:{[seed] .xva.RUN:`$"mc.s",string[seed],".hw",-2#"0",string `long$100*.xva.A;   / the run's identity
+  S:.xva.sim seed; .xva.X:S[;0]; .xva.I:S[;1]; .xva.W:S[;2]; vi:.xva.VI .xva.U;
   .xva.DI:exp neg .xva.I+.5*vi;                                                / D(0,u) = P0(u) * DI(u)
   .xva.FXF:exp .xva.I+(.5*vi)+(.xva.SIGS*.xva.W)-.5*.xva.SIGS*.xva.SIGS*.xva.U;}  / S(u) = S0 e^-rf u / P0(u) * FXF(u)
 .xva.load 17;
@@ -37,7 +38,7 @@ system"l ad.q"; system"l var.q";
   typ:`swp`fxf`swp`swp`swp`fxf`swp`fxf; side:1 1 -1 -1 1 -1 1 1f; nt:5e7 2e7 2e7 1e8 6e7 4e7 4e7 3e7;
   k:.033 1.125 .0335 .0325 .034 1.12 .032 1.14; T:5 2 3 5 4 1 5 3f)          / side +1: pay fixed, or buy EUR
 .xva.NS:`ACME`BOREAL`CORVO;
-.xva.CSA:.xva.NS!(();`H`M!2e6 5e5;`H`M!0 2.5e5);                               / threshold, minimum transfer; MPoR = DEL
+.xva.CSA:.xva.NS!(();`H`M`D!(2e6;5e5;10);`H`M`D!(0f;2.5e5;10));             / threshold, MTA, MPoR in business days
 .xva.CDS:`ACME`BOREAL`CORVO`BANK!(.008 .011 .014;.006 .0075 .009;.025 .03 .035;.005 .0065 .008);
 .xva.REC:.4; .xva.SEG:0 1 3 5f; .xva.SF:.006;                                  / recovery, hazard segments, funding spread
 
@@ -75,7 +76,7 @@ system"l ad.q"; system"l var.q";
   $[count v;.ad.ad/[v];.ad.L .xva.N#0f]}
 / collateral called at t-d on the trades still alive at t (the classical model: no cash flows inside the MPoR)
 .xva.expo:{[th;ns;k;csa] v:.xva.nsv[th;ns;.xva.JG k;.xva.GRID k]; if[not count csa; :(.ad.rl v;v)];
-  vl:.xva.nsv[th;ns;.xva.JL k;.xva.GRID k]; hm:csa[`H]+csa`M;
+  vl:.xva.nsv[th;ns;.xva.JL[csa`D] k;.xva.GRID k]; hm:csa[`H]+csa`M;
   c:.ad.sb[.ad.rl .ad.sb[vl;hm];.ad.rl .ad.sb[.ad.ng vl;hm]];
   w:.ad.sb[v;c]; (.ad.rl w;w)}                                                  / (exposure; value net of collateral)
 .xva.disc:{[th;k] .ad.ml[.ad.ex .ad.ix[.xva.lp[.ad.ix[th;0 1 2 3];.xva.GRID k];0];.xva.DI .xva.JG k]}
@@ -99,7 +100,7 @@ system"l ad.q"; system"l var.q";
 .xva.cvap:{[p;h] q:.xva.Q h; (1-.xva.REC)*sum p[`EEs]*(-1_q)-1_q}
 .xva.dvap:{[p;hb] q:.xva.Q hb; neg (1-.xva.REC)*sum p[`ENEs]*(-1_q)-1_q}
 .xva.fvap:{[p;h;hb] s:1_(.xva.Q h)*.xva.Q hb; .xva.SF*.xva.TAU*(sum p[`EEs]*s;sum p[`ENEs]*s)}   / (FCA; FBA)
-.xva.nsvals:{[th;ns] .ad.reset[]; t:.ad.leaf th; {[t;ns;j] .ad.V .xva.nsv[t;ns;j;.xva.U j+0=j mod 2]}[t;ns] each til count .xva.U}
+.xva.nsvals:{[th;ns] .ad.reset[]; t:.ad.leaf th; {[t;ns;j] .ad.V .xva.nsv[t;ns;j;.xva.GRID .xva.GRID binr .xva.U[j]-1e-9]}[t;ns] each til count .xva.U}
 
 / ======================= wrong-way risk: hazard = exp(a_k + b V/1e7) (Hull and White, 2012) =======================
 / a_k is solved each quarter so that the average path survival still matches the CDS curve; b = 0 gives back the CVA.
@@ -110,6 +111,40 @@ system"l ad.q"; system"l var.q";
     ab:{[f;qk;ab] m:avg ab; $[qk<avg f m;(m;ab 1);(ab 0;m)]}[f;q k+1]/[80;-30 5f];
     S1:f avg ab; (S1;s[1]+avg DE[k]*S-S1)}[q;b;V;DE]/[(.xva.N#1f;0f);til .xva.K];
   (1-.xva.REC)*r 1}
+
+/ ======================= the margin period, stretched =======================
+/ CRE52: 10 days; 20 with over 5,000 trades or illiquid collateral; doubled after more than two disputes in two quarters.
+/ Internally, aged or failed payments and concentration add their own days, rounded up to the next simulated lag.
+.xva.MPA:([ns:`BOREAL`CORVO] trades:3 2; illiq:01b; disputes:0 1; aged:6 0; conc:0 8);
+.xva.mpreg:{[a] $[(a`illiq)|5000<a`trades;20;10]*$[2<a`disputes;2;1]}
+.xva.mpint:{[a] 40&10*ceiling (.xva.mpreg[a]+a[`aged]+a`conc)%10}
+.xva.withd:{[c;d] @[.xva.CSA c;`D;:;d]}
+
+/ ======================= scarce resources: SA-CCR (CRE52), leverage (LEV30), NSFR =======================
+.xva.RWS:.xva.NS!.75 .3 1f;                                                    / CRE20: BBB corporate, A bank, BB corporate
+.xva.CASHVM:.xva.NS!010b;                                                      / variation margin in eligible cash?
+.xva.COC:.1; .xva.LEVMIN:.03;                                                  / hurdle rate on capital, minimum leverage ratio
+.xva.pv0:{[tr] T:tr`T; $[`fxf=tr`typ;tr[`side]*tr[`nt]*(.xva.S0*exp neg .xva.RF*T)-tr[`k]*exp first .xva.lnP0[.xva.ZR;T];
+  [Ti:.xva.TAU*1+til `long$T%.xva.TAU; P:exp .xva.lnP0[.xva.ZR;Ti]; tr[`side]*tr[`nt]*(1-last P)-tr[`k]*.xva.TAU*sum P]]}
+.xva.nsv0:{[c] sum .xva.pv0 each .xva.TR where .xva.TR[`ns]=c}               / today's value of a netting set
+.xva.coll:{[v;csa] hm:csa[`H]+csa`M; (0f|v-hm)-0f|neg[v]-hm}
+.xva.addon:{[c;mf] t:.xva.TR where .xva.TR[`ns]=c; s:t where `swp=t`typ; f:t where `fxf=t`typ;
+  d:s[`side]*mf*s[`nt]*(1-exp -.05*s`T)%.05; D:@[3#0f;(1<=s`T)+5<s`T;+;d];   / supervisory duration, maturity buckets
+  en:sqrt sum (D*D),(1.4*D[0]*D 1;1.4*D[1]*D 2;.6*D[0]*D 2);                   / effective notional, USD hedging set
+  (.005*en)+.04*abs sum f[`side]*f[`nt]*.xva.S0*mf}                            / IR 0.5%, FX 4%
+.xva.saccr:{[c;days] v:.xva.nsv0 c; csa:.xva.CSA c; au:.xva.addon[c;1f]; mu:1f&.05+.95*exp v%2*.95*au; eu:1.4*(0f|v)+mu*au;
+  if[not count csa; :`V`C`RC`addon`mult`EAD`EADu!(v;0f;0f|v;au;mu;eu;eu)];
+  if[null days; days:.xva.mpreg .xva.MPA c]; cl:.xva.coll[v;csa]; am:.xva.addon[c;1.5*sqrt days%250];
+  rc:max(v-cl;csa[`H]+csa`M;0f); m:1f&.05+.95*exp (v-cl)%2*.95*am;
+  `V`C`RC`addon`mult`EAD`EADu!(v;cl;rc;am;m;eu&1.4*rc+m*am;eu)}                 / margined EAD capped at unmargined
+.xva.lev:{[c] v:.xva.nsv0 c; csa:.xva.CSA c; cl:$[(count csa)&.xva.CASHVM c;.xva.coll[v;csa];0f];
+  1.4*(0f|v-0f|cl)+.xva.addon[c;1f]}                                           / multiplier 1; only cash VM offsets RC
+.xva.nsfr:{w:.xva.nsv0 each .xva.NS; vm:{[c;v] $[(count .xva.CSA c)&.xva.CASHVM c;.xva.coll[v;.xva.CSA c];0f]}'[.xva.NS;w];
+  nd:w-vm; a:sum 0f|nd; l:sum 0f|neg nd; g:sum 0f|neg w;
+  `assets`liab`gross`RSF`sa!(a;l;g;(0f|a-l)+.05*g;.xva.NS!(0f|nd)+.05*0f|neg w)}   / 100% of net assets, 5% of gross liabilities
+.xva.resources:{[th] nf:.xva.nsfr[]; s:.xva.saccr[;0N] each .xva.NS;
+  t:([] ns:.xva.NS; ead:s`EAD; imm:{[th;c] .xva.prof[th;c;.xva.CSA c]`EAD}[th] each .xva.NS; lev:.xva.lev each .xva.NS; rsf:nf[`sa] .xva.NS);
+  update cap:.xva.COC*.08*rwa, levc:.xva.COC*.xva.LEVMIN*lev, fund:.xva.SF*rsf from update rwa:(.xva.RWS ns)*ead from t}   / costs per year
 
 / ======================= SA-CVA: MAR50, delta only, no hedges =======================
 .xva.IRW:.0111 .0093 .0074 .0074; .xva.FXW:.11;                               / 1y 2y 5y 10y; FX
@@ -144,5 +179,5 @@ system"l ad.q"; system"l var.q";
     ([] ns:.xva.NS; peakPFE:pk; pfeLim:exec pfe from .xva.LIM; cs01:cs; cs01Lim:exec cs01 from .xva.LIM)}
 
 / ======================= the one contract, again =======================
-/ exposure strips carry axis `mc. var.q's .var.roll refuses to add them to historical strips.
-.xva.cube:{[th;ns] V:.xva.nsvals[th;ns] .xva.JG; ([] ns:ns; date:.xva.GRID; axis:`mc; strip:V)}
+/ exposure strips carry the run's axis, `mc.s17.hw05: seed and calibration. .var.roll refuses history, and other runs.
+.xva.cube:{[th;ns] V:.xva.nsvals[th;ns] .xva.JG; ([] ns:ns; date:.xva.GRID; axis:.xva.RUN; strip:V)}

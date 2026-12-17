@@ -60,8 +60,9 @@ ZT = np.array([1., 2., 5., 10.]); ZR = np.array([.036, .034, .033, .034])     # 
 S0 = 1.10; RF = .022; SIGS = .09; RHO = -.25                                  # EURUSD, EUR rate, FX vol, FX–rates corr
 A = .05; SIG = .01                                                            # Hull–White mean reversion and vol
 N = 2000; K = 20; TAU = .25; DEL = 10/250                                     # paths, quarters, accrual, MPoR (10 days)
-GRID = TAU*np.arange(1, K+1); U = np.sort(np.concatenate([GRID, GRID-DEL]))  # sim times: t-δ, t, t+.25-δ, ...
-JG = 1 + 2*np.arange(K); JL = 2*np.arange(K)                                  # indices of t_k and t_k-δ in U
+DAYS = [10, 20, 30, 40]                                                       # margin periods simulated, business days
+GRID = TAU*np.arange(1, K+1); U = np.sort(np.concatenate([GRID] + [GRID - d/250 for d in DAYS]))   # t_k and its lags
+JG = np.searchsorted(U, GRID); JL = {d: np.searchsorted(U, GRID - d/250) for d in DAYS}           # where they sit in U
 
 def wz(t):                                                                    # interpolation weights on the pillars
     t = np.atleast_1d(np.asarray(t, float)); tt = np.clip(t, ZT[0], ZT[-1]); W = np.zeros((len(t), 4))
@@ -94,7 +95,7 @@ TR = [  # id netting-set type side notional strike maturity        side: +1 pay 
  ('SW5', 'CORVO', 'swp', 1, 4e7, .0320, 5.), ('FX3', 'CORVO', 'fxf', 1, 3e7, 1.14, 3.)]
 TR = [dict(zip('id ns typ side nt k T'.split(), r)) for r in TR]
 NS = ['ACME', 'BOREAL', 'CORVO']
-CSA = dict(ACME=None, BOREAL=dict(H=2e6, M=5e5), CORVO=dict(H=0., M=2.5e5))  # threshold, minimum transfer; MPoR = DEL
+CSA = dict(ACME=None, BOREAL=dict(H=2e6, M=5e5, D=10), CORVO=dict(H=0., M=2.5e5, D=10))  # threshold, MTA, MPoR in days
 CDS = dict(ACME=[.0080, .0110, .0140], BOREAL=[.0060, .0075, .0090], CORVO=[.0250, .0300, .0350], BANK=[.0050, .0065, .0080])
 REC = .4; SEG = np.array([0., 1., 3., 5.]); SF = .006                         # recovery, hazard segments, funding spread
 
@@ -147,7 +148,7 @@ def nsv(tp, th, ns, j, t):
 def expo(tp, th, ns, k, csa):                                                    # (E, V−C) at t_k, both nodes
     v = nsv(tp, th, ns, JG[k], GRID[k])
     if csa is None: return tp.rl(v), v
-    vl = nsv(tp, th, ns, JL[k], GRID[k]); hm = csa['H'] + csa['M']                 # classical model: no cash flows in the MPoR
+    vl = nsv(tp, th, ns, JL[csa['D']][k], GRID[k]); hm = csa['H'] + csa['M']                 # classical model: no cash flows in the MPoR
     c = tp.sb(tp.rl(tp.sb(vl, hm)), tp.rl(tp.sb(tp.ng(vl), hm)))
     w = tp.sb(v, c); return tp.rl(w), w
 def disc(tp, th, k): return tp.ml(tp.ex(tp.ix(lnp0(tp, tp.ix(th, [0, 1, 2, 3]), [GRID[k]]), 0)), DI[JG[k]])  # D(0,t_k) per path
@@ -181,7 +182,7 @@ def profiles(th, ns, csa):
     return dict(EE=ee, PFE=pfe, ENE=NE.mean(1), EEs=DE.mean(1), ENEs=DNE.mean(1),
                 EPE=ee[:4].mean(), EEPE=eee[:4].mean(), EAD=1.4*eee[:4].mean(), E=E, W=None)
 def nsvals(th, ns):
-    tp = Tape(); t = tp.leaf(th); return np.array([tp.v(nsv(tp, t, ns, j, U[j + (j % 2 == 0)])) for j in range(len(U))])
+    tp = Tape(); t = tp.leaf(th); return np.array([tp.v(nsv(tp, t, ns, j, GRID[np.searchsorted(GRID, U[j] - 1e-9)])) for j in range(len(U))])
 
 # ======================= CVA, DVA, FVA from the profiles =======================
 def Q(h): return np.exp(-HM @ h)
@@ -224,6 +225,52 @@ def sacva(g, J):
             gm = GAM[tuple(sorted((CSB[a][0], CSB[b][0])))]; tot += 2*gm*Sb[a]*Sb[b]
     kcs = math.sqrt(tot)
     return dict(IR=kir, FX=kfx, CCS=kcs, total=kir + kfx + kcs, Kb=Kb, cs=cs, irws=ws)
+
+# ======================= the margin period, stretched =======================
+# CRE52.50-52: 10 days; 20 with over 5,000 trades or illiquid collateral; doubled after more than two disputes
+# in the last two quarters. Internally, aged or failed payments and concentration add their own days.
+MPA = dict(BOREAL=dict(trades=3, illiq=False, disputes=0, aged=6, conc=0), CORVO=dict(trades=2, illiq=True, disputes=1, aged=0, conc=8))
+def mpreg(a): return (20 if a['trades'] > 5000 or a['illiq'] else 10)*(2 if a['disputes'] > 2 else 1)
+def mpint(a): return min(40, 10*math.ceil((mpreg(a) + a['aged'] + a['conc'])/10))           # up to the next simulated lag
+def withd(c, d): return dict(CSA[c], D=d)
+
+# ======================= SA-CCR (CRE52), leverage (LEV30), NSFR: what each counterparty consumes =======================
+RWS = dict(ACME=.75, BOREAL=.30, CORVO=1.00)                                   # CRE20: BBB corporate, A bank, BB corporate
+CASHVM = dict(ACME=False, BOREAL=True, CORVO=False)                            # variation margin in eligible cash?
+def pv0(tr):
+    T = tr['T']
+    if tr['typ'] == 'fxf': return tr['side']*tr['nt']*(S0*math.exp(-RF*T) - tr['k']*math.exp(lnP0(ZR, [T])[0]))
+    Ti = TAU*np.arange(1, int(round(T/TAU)) + 1); P = np.exp(lnP0(ZR, Ti))
+    return tr['side']*tr['nt']*(1 - P[-1] - tr['k']*TAU*P.sum())
+def coll(v, csa): hm = csa['H'] + csa['M']; return max(v - hm, 0) - max(-v - hm, 0)
+def addon(ns, mf):
+    D = np.zeros(3); fx = 0.
+    for tr in TR:
+        if tr['ns'] != ns: continue
+        if tr['typ'] == 'swp':
+            d = tr['nt']*(1 - math.exp(-.05*tr['T']))/.05; b = 0 if tr['T'] < 1 else 1 if tr['T'] <= 5 else 2
+            D[b] += tr['side']*d*mf
+        else: fx += tr['side']*tr['nt']*S0*mf
+    en = math.sqrt(D[0]**2 + D[1]**2 + D[2]**2 + 1.4*D[0]*D[1] + 1.4*D[1]*D[2] + .6*D[0]*D[2])
+    return .005*en + .04*abs(fx)
+def saccr(ns, days=None):
+    v = sum(pv0(tr) for tr in TR if tr['ns'] == ns); csa = CSA[ns]
+    au = addon(ns, 1.); rcu = max(v, 0); mu = min(1, .05 + .95*math.exp(v/(2*.95*au))); eu = 1.4*(rcu + mu*au)
+    if csa is None: return dict(V=v, C=0., RC=rcu, addon=au, mult=mu, EAD=eu, EADu=eu)
+    days = days or mpreg(MPA[ns]); c = coll(v, csa); am = addon(ns, 1.5*math.sqrt(days/250))
+    rc = max(v - c, csa['H'] + csa['M'], 0); m = min(1, .05 + .95*math.exp((v - c)/(2*.95*am)))
+    return dict(V=v, C=c, RC=rc, addon=am, mult=m, EAD=min(1.4*(rc + m*am), eu), EADu=eu)
+def lev(ns):
+    v = sum(pv0(tr) for tr in TR if tr['ns'] == ns); csa = CSA[ns]
+    c = coll(v, csa) if csa is not None and CASHVM[ns] else 0.
+    return 1.4*(max(v - max(c, 0), 0) + addon(ns, 1.))                             # multiplier 1, unmargined add-on
+def nsfr():
+    vs = {c: sum(pv0(tr) for tr in TR if tr['ns'] == c) for c in NS}
+    vm = {c: (coll(vs[c], CSA[c]) if CSA[c] is not None and CASHVM[c] else 0.) for c in NS}
+    nd = {c: vs[c] - vm[c] for c in NS}
+    A = sum(max(x, 0) for x in nd.values()); Lb = sum(max(-x, 0) for x in nd.values()); gl = sum(max(-x, 0) for x in vs.values())
+    return dict(assets=A, liab=Lb, gross=gl, RSF=max(A - Lb, 0) + .05*gl, sa={c: max(nd[c], 0) + .05*max(-vs[c], 0) for c in NS})
+COC = .10; LEVMIN = .03                                                       # hurdle rate on capital, minimum leverage ratio
 
 if __name__ == '__main__':
     R = {}; th = theta()
@@ -296,7 +343,26 @@ if __name__ == '__main__':
     R['limits'] = [[c, R['prof'][c + ('|csa' if CSA[c] else '|unc')]['peakPFE'], LIMP[c], float(sum(R['cs01'][c])), LIMC[c]] for c in NS]
     for r in R['limits']: print('limit', r)
     R['marg'] = {c: list((1 - REC)*P[(c, 'csa' if CSA[c] else 'unc')]['EEs']*(Q(H[c])[:-1] - Q(H[c])[1:])) for c in NS}
+    # the margin period: a sweep, then the rules
+    R['mpor'] = {c: {d: dict(cva=cvaval(th, [c]) if d == 10 else None) for d in DAYS} for c in ('BOREAL', 'CORVO')}
+    MP = {}
+    for c in ('BOREAL', 'CORVO'):
+        for d in DAYS:
+            p = profiles(th, c, withd(c, d)); MP[(c, d)] = p
+            R['mpor'][c][d] = dict(cva=cva_p(p, H[c]), EEPE=p['EEPE'], peak=float(p['PFE'].max()), EE=list(p['EE']))
+        print('mpor', c, [(d, round(R['mpor'][c][d]['cva']), round(R['mpor'][c][d]['peak'])) for d in DAYS])
+    R['mprule'] = {c: dict(reg=mpreg(MPA[c]), int=mpint(MPA[c]), **MPA[c]) for c in MPA}
+    R['mprule']['CORVO3'] = dict(reg=mpreg(dict(MPA['CORVO'], disputes=3)), int=mpint(dict(MPA['CORVO'], disputes=3)))
+    print('mprule', R['mprule'])
+    # scarce resources
+    S = {c: saccr(c) for c in NS}; NF = nsfr(); R['saccr'] = S; R['nsfr'] = NF
+    R['lev'] = {c: lev(c) for c in NS}; R['rwa'] = {c: RWS[c]*S[c]['EAD'] for c in NS}
+    R['imm'] = {c: R['prof'][c + ('|csa' if CSA[c] else '|unc')]['EAD'] for c in NS}
+    R['cost'] = {c: dict(cap=COC*.08*R['rwa'][c], lev=COC*LEVMIN*R['lev'][c], fund=SF*NF['sa'][c]) for c in NS}
+    R['saccr_int'] = {c: saccr(c, mpint(MPA[c]))['EAD'] for c in MPA}
+    for c in NS: print('saccr', c, {k: round(v, 4) if k == 'mult' else round(v) for k, v in S[c].items()}, 'rwa', round(R['rwa'][c]), 'lev', round(R['lev'][c]), 'imm', round(R['imm'][c]), 'cost', {k: round(v) for k, v in R['cost'][c].items()})
+    print('nsfr', {k: (round(v) if not isinstance(v, dict) else {a: round(b) for a, b in v.items()}) for k, v in NF.items()}, 'ead at internal mpor', R['saccr_int'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k
     VV = {c: nsvals(th, c) for c in NS}
-    D = {c: dict(V=np.round(VV[c][JG][:, :300]/1e3).astype(int).tolist(), L=np.round(VV[c][JL][:, :300]/1e3).astype(int).tolist()) for c in NS}
+    D = {c: dict(V=np.round(VV[c][JG][:, :300]/1e3).astype(int).tolist(), L={d: np.round(VV[c][JL[d]][:, :300]/1e3).astype(int).tolist() for d in DAYS}) for c in NS}
     json.dump(dict(R=R, D=D), open('res.json', 'w'), default=float)
