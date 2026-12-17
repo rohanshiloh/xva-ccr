@@ -28,7 +28,7 @@ th1:.xva.theta[.xva.ZR+.0008;.xva.S0*.985;.xva.CDS+`ACME`BOREAL`CORVO!.0015 .000
 .t.run["gradient: EURUSD spot";{abs 201385.87921779093-L[1] 4};1e-4];
 .t.run["gradient: tape = bumps, to 0.1%";{d:.xva.fd[.xva.f;th;1e-6]; max abs[d-L 1]%1+abs d};1e-3];
 .t.run["CS01: chain rule = re-stripped bumps, ACME";{b:.xva.cs01b[th;`ACME] each til 3; c:1e-4*first .xva.cs[L 1;J]; max abs[c-b]%abs b};1e-6];
-.t.run["trades: unique ids, every one in a netting set";{$[((count distinct .xva.TR`id)=count .xva.TR)&all .xva.TR[`ns] in .xva.NS;0f;1f]};0];
+.t.run["trades: unique ids, all in a netting set";{$[((count distinct .xva.TR`id)=count .xva.TR)&all .xva.TR[`ns] in .xva.NS;0f;1f]};0];
 .t.run["DVA, ACME";{abs 19063.604821764467-.xva.dvap[Pa;.xva.strip[.xva.ZR;.xva.CDS`BANK]]};1e-6];
 .t.run["FCA, CORVO collateralised";{abs 4702.294853448871-first .xva.fvap[Pc;th .xva.HIX`CORVO;.xva.strip[.xva.ZR;.xva.CDS`BANK]]};1e-6];
 .t.run["FBA, CORVO collateralised: a benefit";{v:last .xva.fvap[Pc;th .xva.HIX`CORVO;.xva.strip[.xva.ZR;.xva.CDS`BANK]]; $[v<0;abs -4573.983249479876-v;1f]};1e-6];
