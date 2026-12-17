@@ -4,7 +4,7 @@
 
 rohanshiloh@outlook.com
 
-A companion to *VaR Aggregation: Scenario Vectors and the Quantile*. VaR is a quantile of one P&L over historical days. xVA is an expectation over every future date, on Monte Carlo paths. This repo builds it in pure q:
+A companion to [*VaR Aggregation: Scenario Vectors and the Quantile*](https://rohanshiloh.github.io/var-agg/) and [*Automatic Differentiation*](https://rohanshiloh.github.io/autodiff-q/). VaR is a quantile of one P&L over historical days. xVA is an expectation over every future date, on Monte Carlo paths. This repo builds it in pure q:
 
 - Hull–White rates and GBM EURUSD, simulated exactly on a quarterly grid with a 10-day margin-of-risk twin
 - swaps and FX forwards in three netting sets, two of them under CSAs (threshold, MTA, MPoR)
@@ -47,4 +47,4 @@ cd ~/Code/xva-ccr && python3 xva_check.py
 ## Related
 
 - [Automatic Differentiation](https://rohanshiloh.github.io/autodiff-q/): the tape that `xva.q` is written in
-- VaR Aggregation (`var-agg`): strips, the axis rule and `.var.roll`
+- [VaR Aggregation](https://rohanshiloh.github.io/var-agg/): strips, the axis rule and `.var.roll`
