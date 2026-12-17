@@ -15,6 +15,7 @@ Part II of **The Risk Trilogy: Day, Life & Order in q/KDB+**: I. Day, [*Market R
 - settlement risk: each FX forward's receivable on delivery day, with and without payment-versus-payment
 - pricing a new deal: incremental CVA, FVA and KVA as an all-in running spread, and Euler allocation of CVA to trades from one backward pass
 - desk oversight: CVA and exposure explains (market, trades, collateral), a CDS hedge, stress tests with trades and collateral shocked together, and limits
+- CVA VaR: the xVA desk's own VaR, with CVA fully revalued under each day of the VaR paper's window on fixed paths, against delta and delta-gamma; its strip carries the window's label, `hist.1d.1-500`, and rolls up with the other desks
 - operations: controls on the cube for shape, reference data, reconciliation, discounting drift and staleness, each with a planted fault
 
 Read the paper: [rohanshiloh.github.io/xva-ccr/xVA.html](https://rohanshiloh.github.io/xva-ccr/xVA.html)
@@ -25,13 +26,13 @@ Read the paper: [rohanshiloh.github.io/xva-ccr/xVA.html](https://rohanshiloh.git
 |---|---|
 | `xVA.html` | The paper, with interactive figures, the source and the labs |
 | `xva.q` | The library: simulation, book, credit, exposure, CVA on the tape, wrong-way risk, SA-CVA, oversight |
-| `dump.q` | 71 tests, each PASS or FAIL |
+| `dump.q` | 83 tests, each PASS or FAIL |
 | `mirror.py` | `xva.q` in NumPy, with the tape in Python; every number in the paper comes from it |
 | `xva_check.py` | q against NumPy, QuantLib and the mirror, through PyKX |
 
 ## Run
 
-`xva.q` loads two files from the companion repos. Copy them in; `.gitignore` keeps them out of commits.
+`xva.q` loads two files from the companion repos. Copy them in, and refresh `var.q` whenever var-agg changes: the CVA VaR uses its window label; `.gitignore` keeps them out of commits.
 
 ```
 cd ~/Code/xva-ccr && cp ../autodiff-q/ad.q ../var-agg/var.q .
@@ -42,11 +43,12 @@ cd ~/Code/xva-ccr && python3 xva_check.py
 
 - `q dump.q` needs kdb+ 4.0 or later, or KDB-X. It uses no modules, so it also runs on kdb+ 4.1.
 - `mirror.py` needs only NumPy. It writes `res.json`, which `xva_check.py` reads.
+- `q dump.q` and `xva_check.py` each take a few minutes: the CVA VaR revalues 500 days.
 - `xva_check.py` needs `pip install pykx numpy QuantLib`, and a licensed PyKX so q runs embedded.
 
 ## Status
 
-`q dump.q` passes all 71 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
+`q dump.q` passes all 83 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
 
 ## Related
 

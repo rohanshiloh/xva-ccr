@@ -1,7 +1,7 @@
 / xva.q - exposure paths and the price of a counterparty, in q.
 / A strip in the VaR paper was one position's P&L under each historical day. Here it is one netting set's value
 / on each Monte Carlo path at one future date: an exposure cube, paths x dates. Its axis is `mc, not `h.
-/ Needs ad.q (the tape, from autodiff-q) and var.q (the generator, from var-agg) beside it.
+/ Needs ad.q (the tape, from autodiff-q) and var.q (the generator and the scenario window, from var-agg) beside it.
 system"l ad.q"; system"l var.q";
 
 / ======================= market: one curve, one FX rate, Hull-White =======================
@@ -166,8 +166,9 @@ system"l ad.q"; system"l var.q";
 .xva.sftcva:{[ee] (1-.xva.REC)*ee*1-exp neg .xva.SFTH}                          / one year, rolled, EE flat
 
 / ======================= settlement: the receivable on delivery day =======================
-/ Without payment-versus-payment the whole receivable is at risk for the settlement window; with PvP (CLS) only the MTM.
-.xva.settle:{[tr] T:tr`T; k:.xva.GRID binr T-1e-9; S:(.xva.S0*exp neg .xva.RF*T)*.xva.FXF[.xva.JG k]%exp first .xva.lnP0[.xva.ZR;T];
+/ Without payment-versus-payment the whole receivable is at risk for the settlement window; with PvP (CLS) the principal
+/ risk goes and replacement cost, the MTM, remains. Maturities must sit on the grid: no interpolation, so off-grid is refused.
+.xva.settle:{[tr] T:tr`T; if[1e-9<min abs .xva.GRID-T;'"off grid"]; k:.xva.GRID binr T-1e-9; S:(.xva.S0*exp neg .xva.RF*T)*.xva.FXF[.xva.JG k]%exp first .xva.lnP0[.xva.ZR;T];
   rec:$[0<tr`side;tr[`nt]*S;.xva.N#tr[`nt]*tr`k]; mtm:0f|tr[`side]*tr[`nt]*S-tr`k; m:-1+.var.m[.025;.xva.N];
   `T`EE`PFE`pvpEE`pvpPFE!(T;avg rec;asc[rec] m;avg mtm;asc[mtm] m)}
 
@@ -186,6 +187,22 @@ system"l ad.q"; system"l var.q";
   bk:exec bucket from .xva.CSB; G:.xva.gam/:\:[bk;bk];
   kcs:sqrt (sum kb*kb)+sum raze G*sb*/:sb;
   `IR`FX`CCS`total`Kb!(kir;kfx;kcs;kir+kfx+kcs;kb)}
+
+/ ======================= CVA VaR: the xVA desk's own P&L, on the VaR paper's history =======================
+/ The VaR paper's window, days 1-500: the same scenario set as every other desk, so the CVA strip rolls up with theirs.
+/ Every day is a full revaluation on the same paths, seed 17: the Monte Carlo sits inside each number, not on the axis.
+.xva.HH:.var.hist 1+.var.S; .xva.HW:.var.win[.xva.HH;1]; .xva.IW:.var.win[.var.isp .xva.HH;1];
+.xva.HMAP:.xva.NS!.var.iss;                                                    / ACME rides AXL, BOREAL BRN, CORVO CVO
+.xva.hsp:{[d] .xva.CDS,.xva.NS!{[d;c] 1e-4|.xva.CDS[c]+1e-4*.xva.IW[.xva.HMAP c;d]}[d] each .xva.NS}   / bp moves, all tenors
+.xva.hth:{[d] .xva.theta[.xva.ZR+1e-4*.xva.HW[`ir;d];.xva.S0*1+.xva.HW[`fx;d];.xva.hsp d]}   / day d's move on today's theta
+.xva.hess:{[th] h:1e-4; G:{[th;h;j] e:h*j=til count th; ((last .ad.lg[.xva.f;th+e])-last .ad.lg[.xva.f;th-e])%2*h}[th;h] each til count th;
+  .5*G+flip G}                                                                 / gamma: the tape's gradient, bumped
+.xva.cvastr:{[th] L:.ad.lg[.xva.f;th]; g:L 1; Hs:.xva.hess th; D:(.xva.hth each til .var.S)-\:th;
+  fr:neg (.ad.val[.xva.f] each th+/:D)-L 0; dl:neg D mmu g; dg:dl-.5*{[Hs;d] d mmu Hs mmu d}[Hs] each D;   / P&L = minus the change in CVA
+  `fr`dl`dg`ir`fx`cr!(fr;dl;dg;neg D[;til 4] mmu 4#g;neg g[4]*D[;4];neg D[;5+til 9] mmu 5_g)}
+.xva.cvavar:{[S] ([] model:key S; VaR:.var.var[.99] each value S; ES:.var.es[.975] each value S; at:.var.at[.99] each value S)}
+.xva.cvatab:{[S] ([] pos:enlist`CVA; entity:enlist`TOR; desk:enlist`xva; model:enlist`fr; axis:enlist .xva.HW`ax; strip:enlist S`fr)}
+.xva.reseed:{[s;f] .xva.load s; r:@[f;::;{.xva.load 17; 'x}]; .xva.load 17; r}  / another run, then back to seed 17
 
 / ======================= desk oversight =======================
 .xva.explain:{[th;g;th1] d:th1-th; r:g[til 4] mmu d til 4; x:g[4]*d 4; c:(5_g) mmu 5_d;

@@ -350,10 +350,44 @@ def sftcva(ee): return (1 - REC)*ee*(1 - math.exp(-SFTH))                     # 
 # Without payment-versus-payment the bank can pay its leg and not yet receive the other: the whole receivable is at risk
 # for the settlement window. With PvP (CLS) only the mark-to-market is. Nominal amounts on the day, from the paths.
 def settle(tr):
+    if np.abs(GRID - tr["T"]).min() > 1e-9: raise ValueError("off grid")             # no interpolation: off-grid is refused
     T = tr['T']; k = int(np.searchsorted(GRID, T - 1e-9)); S = S0*math.exp(-RF*T)/math.exp(lnP0(ZR, [T])[0])*FXF[JG[k]]
     rec = tr['nt']*S if tr['side'] > 0 else np.full(N, tr['nt']*tr['k'])           # buying EUR: receive euros; selling: dollars
     mtm = np.maximum(tr['side']*tr['nt']*(S - tr['k']), 0); m = math.ceil(N*.975 - 1e-9) - 1
     return dict(T=T, EE=float(rec.mean()), PFE=float(np.sort(rec)[m]), pvpEE=float(mtm.mean()), pvpPFE=float(np.sort(mtm)[m]))
+
+# ======================= CVA VaR: the xVA desk's own P&L, on the VaR paper's history =======================
+# The VaR paper's generator, line for line: H = .var.hist 501, I = .var.isp H, the window of days 1..500.
+VS = 500; ISS = ['AXL', 'BRN', 'CVO']; BETA = np.array([.8, 1.2, 1.5]); IDIO = np.array([2., 4., 6.])
+def hist(n, w=range(40)):
+    zz = z(7, 6*n).reshape(6, n); m = zz[0]; v = 1 + 1.5*np.isin(np.arange(n), list(w))
+    return dict(eq=v*.012*(.8*m + .6*zz[1]), fx=v*.006*(.3*m + .954*zz[2]), ir=v*6*(.4*m + .917*zz[3]),
+                cs=v*3*(.714*zz[4] - .7*m), vo=v*.01*(.714*zz[5] - .7*m), v=v)
+def isp(Hh): n = len(Hh['cs']); e = z(11, 3*n).reshape(3, n); return {s: BETA[i]*Hh['cs'] + Hh['v']*IDIO[i]*e[i] for i, s in enumerate(ISS)}
+HMAP = dict(ACME='AXL', BOREAL='BRN', CORVO='CVO')                                 # each counterparty rides one issuer series
+HAX = 'hist.1d.1-500'
+_H = hist(VS + 1); _I = isp(_H)
+HW = {k: v[1:VS + 1] for k, v in _H.items()}; IW = {k: v[1:VS + 1] for k, v in _I.items()}
+def hsp(d): sp = dict(CDS); sp.update({c: [max(1e-4, s + 1e-4*IW[HMAP[c]][d]) for s in CDS[c]] for c in NS}); return sp
+def hth(d): return theta(ZR + 1e-4*HW['ir'][d], S0*(1 + HW['fx'][d]), hsp(d))     # day d's move, applied to today's theta
+def hess(th, h=1e-4):
+    G = np.array([(cvagrad(th + h*(np.arange(len(th)) == j))[1] - cvagrad(th - h*(np.arange(len(th)) == j))[1])/(2*h) for j in range(len(th))])
+    return .5*(G + G.T)
+def cvastr(th):                                                                  # desk P&L = minus the change in CVA, per day
+    c0, g = cvagrad(th); Hs = hess(th); D = np.array([hth(d) for d in range(VS)]) - th
+    with np.errstate(all='ignore'): return _cvastr(th, c0, g, Hs, D)        # Accelerate's matmul warns spuriously on macOS
+def _cvastr(th, c0, g, Hs, D):
+    fr = -(np.array([cvaval(th + D[d]) for d in range(VS)]) - c0); dl = -(D @ g)
+    dg = dl - .5*np.einsum('di,ij,dj->d', D, Hs, D)
+    return dict(fr=fr, dl=dl, dg=dg, ir=-(D[:, :4] @ g[:4]), fx=-(D[:, 4]*g[4]), cr=-(D[:, 5:] @ g[5:])), Hs
+def vvar(a, x): return -np.sort(x)[math.ceil(len(x)*(1 - a) - 1e-9) - 1]
+def ves(a, x): return -np.sort(x)[:math.ceil(len(x)*(1 - a) - 1e-9)].mean()
+def reseed(seed, f):                                                            # another run: new paths, same everything else
+    global X, I, W, DI, FXF
+    old = X, I, W, DI, FXF; X, I, W = sim(seed)
+    DI = np.exp(-I - .5*VI(U)[:, None]); FXF = np.exp(I + .5*VI(U)[:, None] + SIGS*W - .5*SIGS**2*U[:, None])
+    try: return f()
+    finally: X, I, W, DI, FXF = old
 
 if __name__ == '__main__':
     R = {}; th = theta()
@@ -467,6 +501,15 @@ if __name__ == '__main__':
     R['cre22'] = {t['id']: cre22(t) for t in SFT}; R['sftcva'] = sftcva(R['sft']['DOVER']['EE'])
     R['sftrwa'] = SFTRW*sum(R['cre22'].values())
     print('sft', R['sft']); print('sft stress', R['sft_stress']); print('suff', R['suff']); print('cre22', R['cre22'], 'cva', R['sftcva'], 'rwa', R['sftrwa'])
+    # CVA VaR: 500 historical days, each a full revaluation of CVA on the same paths
+    CS, HS = cvastr(th); R['cvavar'] = {k: dict(VaR=vvar(.99, v), ES=ves(.975, v), at=int(np.argsort(v, kind='stable')[math.ceil(VS*.01 - 1e-9) - 1])) for k, v in CS.items()}
+    R['cvastr'] = {k: list(v) for k, v in CS.items()}; R['cvahess'] = HS.tolist()
+    R['cvaerr'] = dict(dl=float(np.abs(CS['dl'] - CS['fr']).max()), dg=float(np.abs(CS['dg'] - CS['fr']).max()))
+    R['hth15'] = list(hth(15))
+    R['cvadays'] = dict(ir=list(HW['ir']), fx=list(HW['fx']), cs=list(HW['cs']), **{c: list(IW[HMAP[c]]) for c in NS})
+    print('cvavar', {k: {a: round(b) for a, b in v.items()} for k, v in R['cvavar'].items()}, 'err', R['cvaerr'])
+    R['seeds'] = {sd: reseed(sd, lambda: cvaval(th)) for sd in range(17, 27)}; sv = np.array(list(R['seeds'].values()))
+    R['seedsd'] = float(sv.std(ddof=1)); print('seeds', {k: round(v) for k, v in R['seeds'].items()}, 'sd', round(R['seedsd']), 'day-on-day noise', round(math.sqrt(2)*R['seedsd']))
     # settlement
     R['settle'] = {t['id']: dict(ns=t['ns'], **settle(t)) for t in TR if t['typ'] == 'fxf'}; print('settle', R['settle'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k

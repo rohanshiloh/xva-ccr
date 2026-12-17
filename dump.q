@@ -9,6 +9,7 @@ Pa:.xva.prof[th;`ACME;()]; Pb:.xva.prof[th;`BOREAL;.xva.CSA`BOREAL];
 Pc:.xva.prof[th;`CORVO;.xva.CSA`CORVO]; Pu:.xva.prof[th;`CORVO;()];
 J:.xva.NS!.xva.jac[.xva.ZR] each .xva.CDS .xva.NS; SA:.xva.sacva[L 1;J];
 th1:.xva.theta[.xva.ZR+.0008;.xva.S0*.985;.xva.CDS+`ACME`BOREAL`CORVO!.0015 .0005 .004];
+CV:.xva.cvastr th;                                                          / CVA VaR: 500 days, each a full revaluation
 .t.run["hazards: ACME stripped from its CDS";{max abs th[5 6 7]-0.013311160370698693 0.020981608806512717 0.031880631753360686};1e-12];
 .t.run["CDS: every par spread reprices";{max raze {[c] {[c;j] abs .xva.cdsv[.xva.ZR;.xva.strip[.xva.ZR;.xva.CDS c];.xva.CDS[c] j;.xva.SEG j+1]}[c] each til 3} each key .xva.CDS};1e-12];
 .t.run["martingale: E[DI] = 1, as the mirror";{abs 0.0010283937375867858-max abs -1+avg each .xva.DI};1e-9];
@@ -76,9 +77,21 @@ th1:.xva.theta[.xva.ZR+.0008;.xva.S0*.985;.xva.CDS+`ACME`BOREAL`CORVO!.0015 .000
 .t.run["settlement: CORVO's PFE 97.5%";{abs 46268797.755199865-.xva.settle[first select from .xva.TR where id=`FX3]`PFE};1e-6];
 .t.run["settlement: BOREAL's dollars are fixed";{s:.xva.settle first select from .xva.TR where id=`FX2; abs 44.8e6-s`PFE};1e-6];
 .t.run["settlement: PvP leaves only the MTM";{r:{.xva.settle x} each select from .xva.TR where typ=`fxf; $[all r[`pvpEE]<.1*r`EE;0f;1f]};0];
+.t.run["settlement: an off-grid maturity is refused";{r:@[.xva.settle;@[first select from .xva.TR where id=`FX1;`T;:;1.1];{x}]; $[r~"off grid";0f;1f]};0];
 .t.run["limits: ACME breaches both, nobody else";{l:.xva.limits[th;L 1;J]; $[(100b~l`pfeBreach)&100b~l`cs01Breach;0f;1f]};0];
 .t.run["run ID: the cube is `mc.s17.hw05";{$[`mc.s17.hw05~first exec axis from .xva.cube[th;`ACME];0f;1f]};0];
 .t.run["the VaR roll refuses two Monte Carlo seeds";{X:1#.xva.cube[th;`ACME]; r:@[.var.roll[;enlist`ns];X,update axis:`mc.s19.hw05 from X;{x}]; $[r~"axis";0f;1f]};0];
-.t.run["the VaR roll refuses an exposure strip";{X:update axis:`h from 1#.xva.cube[th;`ACME]; r:@[.var.roll[;enlist`ns];X,1#.xva.cube[th;`ACME];{x}]; $[r~"axis";0f;1f]};0];
+.t.run["the VaR roll refuses an exposure strip";{X:update axis:`$"hist.1d.1-500" from 1#.xva.cube[th;`ACME]; r:@[.var.roll[;enlist`ns];X,1#.xva.cube[th;`ACME];{x}]; $[r~"axis";0f;1f]};0];
+.t.run["CVA VaR: the scenario set is the VaR window";{$[(`$"hist.1d.1-500")~.xva.HW`ax;0f;1f]};0];
+.t.run["CVA VaR: day 15 moves theta as the mirror";{max abs .xva.hth[15]-0.03903321841697832 0.03703321841697833 0.036033218416978326 0.03703321841697833 1.0837718500556606 0.015488953488826476 0.023176170966673036 0.03416319293288163 0.011083795909850803 0.014918892002871938 0.02032793323489729 0.04323171240076362 0.056161952928546324 0.07547431244281966};1e-12];
+.t.run["CVA VaR: full revaluation, 99%";{abs 8365.72632874125-first exec VaR from .xva.cvavar[CV] where model=`fr};1e-4];
+.t.run["CVA VaR: ES 97.5%";{abs 8767.577046477101-first exec ES from .xva.cvavar[CV] where model=`fr};1e-4];
+.t.run["CVA VaR: delta-gamma, 99%";{abs 8500.19507278599-first exec VaR from .xva.cvavar[CV] where model=`dg};1e-3];
+.t.run["CVA VaR: delta alone misses by 2693";{abs 2693.424746160248-max abs CV[`dl]-CV`fr};1e-3];
+.t.run["CVA VaR: factor strips add to the delta strip";{max abs CV[`dl]-sum CV`ir`fx`cr};1e-6];
+.t.run["CVA VaR: the factors' VaRs overstate the whole";{v:exec VaR from .xva.cvavar[CV] where model in `ir`fx`cr; $[(sum v)>first exec VaR from .xva.cvavar[CV] where model=`dl;0f;1f]};0];
+.t.run["CVA VaR: the strip rolls up with the VaR desks";{H:.var.hist 501; I:.var.isp H; T:.var.pick[.var.build[.var.win[H;1];.var.win[I;1]];.var.target]; r:0!.var.roll[T,.xva.cvatab CV;enlist`desk]; max abs (first exec strip from r where desk=`xva)-CV`fr};1e-9];
+.t.run["CVA VaR: yesterday's window is refused";{X:.xva.cvatab CV; r:@[.var.roll[;enlist`desk];X,update axis:`$"hist.1d.0-499" from X;{x}]; $[r~"axis";0f;1f]};0];
+.t.run["CVA VaR: another seed, another CVA (seed 19)";{abs 80810.2087415151-.xva.reseed[19;{.ad.val[.xva.f;th]}]};1e-6];
 -1 $[.t.F;string[.t.F]," FAILED";"all passed"];
 exit .t.F

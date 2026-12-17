@@ -1,5 +1,5 @@
 """xva_check.py — xva.q's numbers against Python, through PyKX: NumPy, QuantLib and mirror.py.
-Every line ends PASS or FAIL. Needs: pykx (licensed, so q runs embedded), numpy, QuantLib.
+Every line ends PASS or FAIL. Takes a few minutes: the CVA VaR revalues 500 days. Needs: pykx (licensed, so q runs embedded), numpy, QuantLib.
 Run from the project folder, where xva.q, ad.q, var.q and mirror.py live."""
 import numpy as np, pykx as kx, QuantLib as ql, math
 import mirror as M
@@ -49,3 +49,10 @@ R = __import__('json').load(open('res.json'))['R']
 report('SA-CVA IR, FX, CCS: q = mirror', [q('SA`IR'), q('SA`FX'), q('SA`CCS')], [R['sacva'][k] for k in ('IR', 'FX', 'CCS')], 1e-3)
 report('wrong-way CVA, CORVO, b = 1: q = mirror', [q('.xva.wwr[th;`CORVO;1f]')], [R['wwr']['CORVO'][5]], 1e-4)
 report('stress, spreads doubled: q = mirror', [q('.xva.sc[0;1;2]')], [R['stress'][4][1]], 1e-4)
+
+# 7 · CVA VaR: the VaR paper's window against the mirror's copy of its generator, then the whole strip
+report('VaR window, rates and FX: q = mirror', np.concatenate([q('.xva.HW`ir'), q('.xva.HW`fx')]), np.concatenate([M.HW['ir'], M.HW['fx']]), 1e-12)
+report('VaR window, issuer spreads: q = mirror', np.concatenate([q(f'.xva.IW`{s}') for s in M.ISS]), np.concatenate([M.IW[s] for s in M.ISS]), 1e-12)
+kx.q('CV:.xva.cvastr th')
+for k in ('fr', 'dl', 'dg'): report(f'CVA strip {k}, 500 days: q = mirror', q(f'CV`{k}'), R['cvastr'][k], 1e-4)
+report('CVA VaR 99%: q = numpy inverted_cdf', [q('.var.var[.99] CV`fr')], [-np.quantile(R['cvastr']['fr'], .01, method='inverted_cdf')], 1e-9)
