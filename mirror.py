@@ -1,0 +1,302 @@
+"""xva.q in NumPy, line for line: the figures quoted in the paper. Needs no q.
+The tape here is ad.q's tape in Python: the same verbs, the same rules, the same backward pass."""
+import numpy as np, json, math
+
+# ======================= the tape: ad.q's verbs and rules =======================
+class Tape:
+    def __init__(s): s.O, s.A, s.P, s.V = [None], [[]], [None], [None]
+    def push(s, o, a, p, v): s.O.append(o); s.A.append(list(a)); s.P.append(p); s.V.append(v); return len(s.V) - 1
+    def L(s, x): return x if isinstance(x, Node) else Node(s.push('k', [], None, np.asarray(x, float)))
+    def leaf(s, x): return Node(s.push('leaf', [], None, np.asarray(x, float)))
+    def v(s, n): return s.V[n.i]
+    def op1(s, o, f, x, p=None): x = s.L(x); return Node(s.push(o, [x.i], p, f(s.V[x.i])))
+    def op2(s, o, f, x, y): x = s.L(x); y = s.L(y); return Node(s.push(o, [x.i, y.i], None, f(s.V[x.i], s.V[y.i])))
+    def ad(s, x, y): return s.op2('ad', np.add, x, y)
+    def sb(s, x, y): return s.op2('sb', np.subtract, x, y)
+    def ml(s, x, y): return s.op2('ml', np.multiply, x, y)
+    def dv(s, x, y): return s.op2('dv', np.divide, x, y)
+    def mm(s, x, y): return s.op2('mm', np.dot, x, y)
+    def ng(s, x): return s.op1('ng', np.negative, x)
+    def ex(s, x): return s.op1('ex', np.exp, x)
+    def sm(s, x): return s.op1('sm', np.sum, x)
+    def rl(s, x): return s.op1('rl', lambda a: a*(a > 0), x)
+    def ix(s, x, i): return s.op1('ix', lambda a: a[i], x, i)
+    R = dict(ad=lambda g, v, x, p: (g, g), sb=lambda g, v, x, p: (g, -g),
+             ml=lambda g, v, x, p: (g*x[1], g*x[0]), dv=lambda g, v, x, p: (g/x[1], -g*v/x[1]),
+             ng=lambda g, v, x, p: (-g,), ex=lambda g, v, x, p: (g*v,), sm=lambda g, v, x, p: (g + 0*x[0],),
+             rl=lambda g, v, x, p: (g*(x[0] > 0),))
+    def rule(s, o, g, v, x, p):
+        if o == 'ix': z = np.zeros_like(x[0]); np.add.at(z, p, g); return (z,)
+        if o == 'mm':                                                             # macOS Accelerate flags spurious FP warnings in matmul
+            X, Y = x
+            with np.errstate(all='ignore'): return s.mmr(g, X, Y)
+        return s.R[o](g, v, x, p)
+    @staticmethod
+    def mmr(g, X, Y):
+            if X.ndim == 2 and Y.ndim == 1: return (np.outer(g, Y), g @ X)
+            if X.ndim == 1 and Y.ndim == 2: return (Y @ g, np.outer(X, g))
+            return (g*Y, g*X)
+    @staticmethod
+    def unb(g, x): return np.sum(g) if np.ndim(x) == 0 else g          # an atom broadcast forward is summed back
+    def grad(s, y):
+        G = [0.]*len(s.V); G[y.i] = 1.
+        for i in range(y.i, 0, -1):
+            if s.O[i] in ('k', 'leaf') or (np.ndim(G[i]) == 0 and G[i] == 0): continue
+            x = [s.V[a] for a in s.A[i]]
+            for a, d, xx in zip(s.A[i], s.rule(s.O[i], G[i], s.V[i], x, s.P[i]), x): G[a] = G[a] + s.unb(d, xx)
+        return G
+class Node:
+    def __init__(s, i): s.i = i
+
+# ======================= lab data: the VaR paper's generator =======================
+def u(s, n):
+    o = []
+    for _ in range(n): s = 16807*s % 2147483647; o.append(s)
+    return np.array(o)/2147483647
+def z(s, n): v = u(s, 2*n); return np.sqrt(-2*np.log(v[:n]))*np.cos(2*np.pi*v[n:])
+
+# ======================= market: one curve, one FX rate, Hull–White =======================
+ZT = np.array([1., 2., 5., 10.]); ZR = np.array([.036, .034, .033, .034])     # zero-rate pillars, linear, flat ends
+S0 = 1.10; RF = .022; SIGS = .09; RHO = -.25                                  # EURUSD, EUR rate, FX vol, FX–rates corr
+A = .05; SIG = .01                                                            # Hull–White mean reversion and vol
+N = 2000; K = 20; TAU = .25; DEL = 10/250                                     # paths, quarters, accrual, MPoR (10 days)
+GRID = TAU*np.arange(1, K+1); U = np.sort(np.concatenate([GRID, GRID-DEL]))  # sim times: t-δ, t, t+.25-δ, ...
+JG = 1 + 2*np.arange(K); JL = 2*np.arange(K)                                  # indices of t_k and t_k-δ in U
+
+def wz(t):                                                                    # interpolation weights on the pillars
+    t = np.atleast_1d(np.asarray(t, float)); tt = np.clip(t, ZT[0], ZT[-1]); W = np.zeros((len(t), 4))
+    j = np.clip(np.searchsorted(ZT, tt, 'right') - 1, 0, 2); f = (tt - ZT[j])/(ZT[j+1] - ZT[j])
+    W[np.arange(len(t)), j] = 1 - f; W[np.arange(len(t)), j+1] = f; return W
+def lnP0(zp, t): t = np.atleast_1d(np.asarray(t, float)); return -(t[:, None]*wz(t)) @ zp
+Bf = lambda t, T: (1 - np.exp(-A*(T - t)))/A
+Vf = lambda t, T: SIG**2/A**2*((T - t) + 2/A*np.exp(-A*(T - t)) - np.exp(-2*A*(T - t))/(2*A) - 1.5/A)   # Var of ∫_t^T x
+VI = lambda t: SIG**2/A**2*(t - 2*(1 - np.exp(-A*t))/A + (1 - np.exp(-2*A*t))/(2*A))
+
+def sim(seed=17):
+    Z = z(seed, 3*len(U)*N).reshape(3, len(U), N); x = np.zeros(N); I = np.zeros(N); W = np.zeros(N); t0 = 0.
+    X, II, WW = [], [], []
+    for j, t in enumerate(U):
+        d = t - t0; e = np.exp(-A*d); B = (1 - e)/A
+        v1 = SIG**2/(2*A)*(1 - e*e); v2 = SIG**2/A**2*(d - 2*B + (1 - e*e)/(2*A)); c = SIG**2/(2*A**2)*(1 - e)**2
+        e1 = np.sqrt(v1)*Z[0, j]; e2 = c/np.sqrt(v1)*Z[0, j] + np.sqrt(v2 - c*c/v1)*Z[1, j]
+        I = I + x*B + e2; x = x*e + e1; W = W + np.sqrt(d)*(RHO*Z[0, j] + np.sqrt(1 - RHO**2)*Z[2, j]); t0 = t
+        X.append(x); II.append(I); WW.append(W)
+    return np.array(X), np.array(II), np.array(WW)
+X, I, W = sim()
+def Gc(j, T): u_ = U[j]; return np.exp(.5*(Vf(u_, T) - Vf(0, T) + Vf(0, u_)) - Bf(u_, T)*X[j])   # P(u,T) = P0(T)/P0(u) · G (Brigo–Mercurio)
+DI = np.exp(-I - .5*VI(U)[:, None])                                            # D(0,u) = P0(u) · DI(u)
+FXF = np.exp(I + .5*VI(U)[:, None] + SIGS*W - .5*SIGS**2*U[:, None])          # S(u) = S0 e^-rf u / P0(u) · FXF(u)
+
+# ======================= the book: netting sets and CSAs =======================
+TR = [  # id netting-set type side notional strike maturity        side: +1 pay fixed / buy EUR
+ ('SW1', 'ACME', 'swp',  1, 5e7, .0330, 5.), ('FX1', 'ACME', 'fxf', 1, 2e7, 1.125, 2.), ('SW2', 'ACME', 'swp', -1, 2e7, .0335, 3.),
+ ('SW3', 'BOREAL', 'swp', -1, 1e8, .0325, 5.), ('SW4', 'BOREAL', 'swp', 1, 6e7, .0340, 4.), ('FX2', 'BOREAL', 'fxf', -1, 4e7, 1.12, 1.),
+ ('SW5', 'CORVO', 'swp', 1, 4e7, .0320, 5.), ('FX3', 'CORVO', 'fxf', 1, 3e7, 1.14, 3.)]
+TR = [dict(zip('id ns typ side nt k T'.split(), r)) for r in TR]
+NS = ['ACME', 'BOREAL', 'CORVO']
+CSA = dict(ACME=None, BOREAL=dict(H=2e6, M=5e5), CORVO=dict(H=0., M=2.5e5))  # threshold, minimum transfer; MPoR = DEL
+CDS = dict(ACME=[.0080, .0110, .0140], BOREAL=[.0060, .0075, .0090], CORVO=[.0250, .0300, .0350], BANK=[.0050, .0065, .0080])
+REC = .4; SEG = np.array([0., 1., 3., 5.]); SF = .006                         # recovery, hazard segments, funding spread
+
+# ======================= credit: hazards stripped from CDS spreads =======================
+QT = TAU*np.arange(0, K+1)
+def Hm():                                                                      # time spent in each segment by t_k
+    return np.array([[max(0., min(t, SEG[j+1]) - SEG[j]) for j in range(3)] for t in QT])
+HM = Hm()
+def cdsv(zp, h, s, T):                                                         # protection − premium, per unit notional
+    n = int(round(T/TAU)); q = np.exp(-HM[:n+1] @ h); p = np.exp(lnP0(zp, QT[1:n+1]))
+    return (1 - REC)*np.sum(p*(q[:-1] - q[1:])) - s*TAU*np.sum(p*q[1:])
+def strip(zp, sp):
+    h = np.zeros(3)
+    for j in range(3):
+        lo, hi = 0., 1.
+        for _ in range(60):
+            h[j] = (lo + hi)/2
+            if cdsv(zp, h, sp[j], SEG[j+1]) > 0: hi = h[j]
+            else: lo = h[j]
+        h[j] = (lo + hi)/2
+    return h
+def rpv01(zp, h, T): n = int(round(T/TAU)); return TAU*np.sum(np.exp(lnP0(zp, QT[1:n+1]))*np.exp(-HM[1:n+1] @ h))
+
+# ======================= revaluation on the tape: one netting set's value at each sim time =======================
+def lnp0(tp, zn, t): return tp.mm(-(np.atleast_1d(t)[:, None]*wz(t)), zn)                 # ln P0(t), a node
+def value(tp, th, tr, j, t):                                                    # cash flows after t, valued at u = U[j] <= t
+    u_, T = U[j], tr['T']
+    if T <= t + 1e-9: return None
+    zn = tp.ix(th, [0, 1, 2, 3])
+    if tr['typ'] == 'fxf':
+        l = lnp0(tp, zn, [u_, T]); lu = tp.ix(l, 0)
+        a = tp.ex(tp.sb(tp.ix(l, 1), lu))                                               # P0(T)/P0(u)
+        s = tp.ml(tp.ml(tp.ix(th, 4), tp.ex(tp.ng(lu))), math.exp(-RF*T))               # S0 e^-rf T / P0(u)
+        f = tp.sb(tp.ml(s, FXF[j]), tp.ml(tp.ml(a, tr['k']), Gc(j, T)))
+        return tp.ml(f, tr['side']*tr['nt'])
+    Ti = TAU*np.arange(1, int(round(T/TAU)) + 1); Tk = Ti[Ti > t + 1e-9]
+    l = lnp0(tp, zn, np.concatenate([[u_, t], Tk]))
+    r = tp.ex(tp.sb(tp.ix(l, list(range(1, len(Tk) + 2))), tp.ix(l, [0]*(len(Tk) + 1))))  # P0(t)/P0(u), P0(T_i)/P0(u)
+    wc = tr['k']*TAU + (Tk == Tk[-1])
+    G = np.array([Gc(j, x) for x in Tk])
+    fl = tp.ml(tp.ix(r, 0), Gc(j, t))                                               # P(u,t): the float leg starts at t
+    fx = tp.mm(tp.ml(tp.ix(r, list(range(1, len(Tk) + 1))), wc), G)                 # Σ (Kτ + 1 at T_n) P(u,T_i)
+    return tp.ml(tp.sb(fl, fx), tr['side']*tr['nt'])
+def nsv(tp, th, ns, j, t):
+    v = [value(tp, th, tr, j, t) for tr in TR if tr['ns'] == ns]; v = [x for x in v if x is not None]
+    if not v: return tp.L(np.zeros(N))
+    o = v[0]
+    for x in v[1:]: o = tp.ad(o, x)
+    return o
+def expo(tp, th, ns, k, csa):                                                    # (E, V−C) at t_k, both nodes
+    v = nsv(tp, th, ns, JG[k], GRID[k])
+    if csa is None: return tp.rl(v), v
+    vl = nsv(tp, th, ns, JL[k], GRID[k]); hm = csa['H'] + csa['M']                 # classical model: no cash flows in the MPoR
+    c = tp.sb(tp.rl(tp.sb(vl, hm)), tp.rl(tp.sb(tp.ng(vl), hm)))
+    w = tp.sb(v, c); return tp.rl(w), w
+def disc(tp, th, k): return tp.ml(tp.ex(tp.ix(lnp0(tp, tp.ix(th, [0, 1, 2, 3]), [GRID[k]]), 0)), DI[JG[k]])  # D(0,t_k) per path
+def cva(tp, th, ns, hix, csa):
+    q = tp.ex(tp.ng(tp.mm(HM, tp.ix(th, hix)))); dpd = tp.sb(tp.ix(q, list(range(K))), tp.ix(q, list(range(1, K+1))))
+    o = None
+    for k in range(K):
+        e, _ = expo(tp, th, ns, k, csa); ee = tp.ml(tp.sm(tp.ml(disc(tp, th, k), e)), 1/N)
+        t = tp.ml(ee, tp.ix(dpd, k)); o = t if o is None else tp.ad(o, t)
+    return tp.ml(o, 1 - REC)
+HIX = dict(ACME=[5, 6, 7], BOREAL=[8, 9, 10], CORVO=[11, 12, 13])
+def theta(zp=ZR, s0=S0, sp=CDS):
+    h = np.concatenate([strip(zp, sp[c]) for c in NS]); return np.concatenate([zp, [s0], h])
+def cvaall(th, which=NS):
+    tp = Tape(); t = tp.leaf(th); o = None
+    for c in which:
+        x = cva(tp, t, c, HIX[c], CSA[c]); o = x if o is None else tp.ad(o, x)
+    return tp, t, o
+def cvaval(th, which=NS): tp, t, o = cvaall(th, which); return float(tp.v(o))
+def cvagrad(th, which=NS): tp, t, o = cvaall(th, which); return float(tp.v(o)), tp.grad(o)[t.i]
+
+# ======================= exposure profiles: values off the tape =======================
+def profiles(th, ns, csa):
+    tp = Tape(); t = tp.leaf(th); E, NE, DE, DNE = [], [], [], []
+    for k in range(K):
+        e, w = expo(tp, t, ns, k, csa); d = tp.v(disc(tp, t, k)); ev = tp.v(e); wv = tp.v(w)
+        E.append(ev); NE.append(np.minimum(wv, 0)); DE.append(d*ev); DNE.append(d*np.minimum(wv, 0))
+    E, NE, DE, DNE = map(np.array, (E, NE, DE, DNE))
+    m = math.ceil(N*.975 - 1e-9); pfe = np.sort(E, 1)[:, m - 1]
+    ee = E.mean(1); eee = np.maximum.accumulate(ee)
+    return dict(EE=ee, PFE=pfe, ENE=NE.mean(1), EEs=DE.mean(1), ENEs=DNE.mean(1),
+                EPE=ee[:4].mean(), EEPE=eee[:4].mean(), EAD=1.4*eee[:4].mean(), E=E, W=None)
+def nsvals(th, ns):
+    tp = Tape(); t = tp.leaf(th); return np.array([tp.v(nsv(tp, t, ns, j, U[j + (j % 2 == 0)])) for j in range(len(U))])
+
+# ======================= CVA, DVA, FVA from the profiles =======================
+def Q(h): return np.exp(-HM @ h)
+def cva_p(p, h): q = Q(h); return (1 - REC)*np.sum(p['EEs']*(q[:-1] - q[1:]))
+def dva_p(p, hb): q = Q(hb); return -(1 - REC)*np.sum(p['ENEs']*(q[:-1] - q[1:]))
+def fva_p(p, h, hb):
+    s = Q(h)[1:]*Q(hb)[1:]; fca = SF*TAU*np.sum(p['EEs']*s); fba = SF*TAU*np.sum(p['ENEs']*s); return fca, fba
+
+# ======================= wrong-way risk: hazard = exp(a_k + b·V/1e7) (Hull & White, 2012) =======================
+def wwr(th, ns, b):
+    h = th[HIX[ns]]; q = Q(h); V = nsvals(th, ns)[JG]; p = profiles(th, ns, CSA[ns]); DE = None
+    tp = Tape(); t = tp.leaf(th)
+    DE = np.array([tp.v(disc(tp, t, k))*tp.v(expo(tp, t, ns, k, CSA[ns])[0]) for k in range(K)])
+    S = np.ones(N); o = 0.
+    for k in range(K):
+        lo, hi = -30., 5.
+        for _ in range(80):
+            a = (lo + hi)/2; m = np.mean(S*np.exp(-np.exp(a + b*V[k]/1e7)*TAU))
+            if m > q[k+1]: lo = a
+            else: hi = a
+        a = (lo + hi)/2; S1 = S*np.exp(-np.exp(a + b*V[k]/1e7)*TAU)
+        o += np.mean(DE[k]*(S - S1)); S = S1
+    return (1 - REC)*o
+
+# ======================= SA-CVA: MAR50, delta only, no hedges =======================
+IRW = np.array([.0111, .0093, .0074, .0074]); IRC = np.array([[1, .91, .72, .55], [.91, 1, .87, .72], [.72, .87, 1, .91], [.55, .72, .91, 1]])
+FXW = .11
+CSB = dict(ACME=(3, 'IG', .03), BOREAL=(2, 'IG', .05), CORVO=(7, 'HY', .12))
+GAM = {(2, 3): .05, (2, 7): 0., (3, 7): 0.}
+def sacva(g, J):
+    ws = IRW*g[:4]; kir = math.sqrt(ws @ IRC @ ws)
+    kfx = abs(FXW*g[4]*S0)
+    Kb, Sb, cs = {}, {}, {}
+    for c in NS:
+        s = J[c].T @ g[HIX[c]]; w = CSB[c][2]*s; cs[c] = s
+        C = np.full((3, 3), .9); np.fill_diagonal(C, 1); Kb[c] = math.sqrt(w @ C @ w); Sb[c] = max(-Kb[c], min(Kb[c], w.sum()))
+    tot = sum(Kb[c]**2 for c in NS)
+    for i, a in enumerate(NS):
+        for b in NS[i+1:]:
+            gm = GAM[tuple(sorted((CSB[a][0], CSB[b][0])))]; tot += 2*gm*Sb[a]*Sb[b]
+    kcs = math.sqrt(tot)
+    return dict(IR=kir, FX=kfx, CCS=kcs, total=kir + kfx + kcs, Kb=Kb, cs=cs, irws=ws)
+
+if __name__ == '__main__':
+    R = {}; th = theta()
+    # the martingale checks: the simulation prices today's curve and today's FX forward
+    R['mart'] = dict(D=float(np.abs(DI.mean(1) - 1).max()), DP=float(max(abs(np.mean(DI[j]*Gc(j, 5.)) - 1) for j in range(len(U)))),
+                     FX=float(np.abs((DI*FXF).mean(1) - 1).max()))
+    print('martingale', R['mart'])
+    H = {c: strip(ZR, CDS[c]) for c in CDS}; R['haz'] = {c: list(H[c]) for c in H}
+    print('hazards', H, 'reprice', max(abs(cdsv(ZR, H[c], CDS[c][j], SEG[j+1])) for c in H for j in range(3)))
+    # values at t=0 (deterministic): the first lag date is close; report today's PV analytically
+    def pv0(tr):
+        T = tr['T']
+        if tr['typ'] == 'fxf': return tr['side']*tr['nt']*(S0*math.exp(-RF*T) - tr['k']*math.exp(lnP0(ZR, [T])[0]))
+        Ti = TAU*np.arange(1, int(round(T/TAU)) + 1); P = np.exp(lnP0(ZR, Ti))
+        return tr['side']*tr['nt']*(1 - P[-1] - tr['k']*TAU*P.sum())
+    R['pv0'] = {tr['id']: pv0(tr) for tr in TR}; print('pv0', {k: round(v) for k, v in R['pv0'].items()})
+    R['par'] = {tr['id']: (1 - np.exp(lnP0(ZR, [tr['T']]))[0])/(TAU*np.exp(lnP0(ZR, TAU*np.arange(1, int(round(tr['T']/TAU)) + 1))).sum()) for tr in TR if tr['typ'] == 'swp'}
+    R['fwd'] = {tr['id']: S0*math.exp(-RF*tr['T'])/math.exp(lnP0(ZR, [tr['T']])[0]) for tr in TR if tr['typ'] == 'fxf'}
+    print('par', R['par'], 'fwd', R['fwd'])
+    P = {}; R['prof'] = {}; R['xva'] = {}
+    for c in NS:
+        for lab, csa in (('unc', None), ('csa', CSA[c])):
+            if lab == 'csa' and csa is None: continue
+            p = profiles(th, c, csa); P[(c, lab)] = p
+            R['prof'][c + '|' + lab] = dict(EE=list(p['EE']), PFE=list(p['PFE']), ENE=list(p['ENE']), EPE=p['EPE'], EEPE=p['EEPE'], EAD=p['EAD'],
+                                            peakPFE=float(p['PFE'].max()), cva=cva_p(p, H[c]), dva=dva_p(p, H['BANK']), fva=fva_p(p, H[c], H['BANK']))
+            print(c, lab, 'EPE', round(p['EPE']), 'EEPE', round(p['EEPE']), 'peak PFE', round(p['PFE'].max()), 'CVA', round(cva_p(p, H[c])),
+                  'DVA', round(dva_p(p, H['BANK'])), 'FVA', [round(x) for x in fva_p(p, H[c], H['BANK'])])
+    # the tape: CVA and its gradient in one backward pass; then bumps to check it
+    cv, g = cvagrad(th); R['cva'] = cv; R['grad'] = list(g); print('CVA total', cv)
+    for c in NS: R['cva_' + c] = cvaval(th, [c]); print(c, R['cva_' + c])
+    fd = []
+    for i in range(len(th)):
+        hh = 1e-6 if i != 4 else 1e-5; e = np.zeros(len(th)); e[i] = hh
+        fd.append((cvaval(th + e) - cvaval(th - e))/(2*hh))
+    R['fd'] = fd; print('grad', np.round(g, 1)); print('fd  ', np.round(fd, 1)); print('max rel', max(abs(np.array(fd) - g)/(abs(np.array(fd)) + 1)))
+    # dh/ds: the bootstrap's Jacobian, by central differences (it is cheap; the tape does the expensive part)
+    J = {}
+    for c in NS:
+        Jc = np.zeros((3, 3))
+        for j in range(3):
+            e = 1e-6*(np.arange(3) == j); a = strip(ZR, np.array(CDS[c]) + e); b = strip(ZR, np.array(CDS[c]) - e); Jc[:, j] = (a - b)/2e-6
+        J[c] = Jc
+    R['J'] = {c: J[c].tolist() for c in NS}
+    sa = sacva(np.array(g), J); R['sacva'] = dict(IR=sa['IR'], FX=sa['FX'], CCS=sa['CCS'], total=sa['total'], Kb=sa['Kb'], cs={c: list(sa['cs'][c]) for c in NS}, irws=list(sa['irws']))
+    print('SA-CVA', {k: (round(v) if isinstance(v, float) else v) for k, v in sa.items()})
+    R['cs01'] = {c: list(sa['cs'][c]*1e-4) for c in NS}; print('CS01 per bp', R['cs01'])
+    # wrong-way risk
+    BS = [-2, -1, -.5, 0, .5, 1, 2]; R['wwr'] = {c: [wwr(th, c, b) for b in BS] for c in NS}; R['wwrb'] = BS
+    for c in NS: print('wwr', c, [round(x) for x in R['wwr'][c]])
+    # explain: a day's market move, first order from the gradient against full revaluation
+    dz = np.full(4, .0008); dS = -.015*S0; dsp = dict(ACME=.0015, BOREAL=.0005, CORVO=.0040)
+    sp1 = {c: [s + dsp.get(c, 0) for s in CDS[c]] for c in CDS}; th1 = theta(ZR + dz, S0 + dS, sp1); d = th1 - th
+    R['explain'] = dict(rates=float(np.dot(g[:4], d[:4])), fx=float(g[4]*d[4]), credit=float(np.dot(g[5:], d[5:])), full=cvaval(th1) - cv)
+    R['explain']['unexplained'] = R['explain']['full'] - R['explain']['rates'] - R['explain']['fx'] - R['explain']['credit']; print('explain', R['explain'])
+    # hedge: buy 5y CDS protection on ACME sized to its CS01
+    hc = th[HIX['ACME']]; cs01 = sa['cs']['ACME'].sum()*1e-4
+    r5 = rpv01(ZR, hc, 5.); Nh = cs01/(r5*1e-4); R['hedge'] = dict(N=Nh, rpv01=r5); rows = []
+    for sh in (-.01, .005, .01, .02, .04):
+        sp = [s + sh for s in CDS['ACME']]; t2 = th.copy(); h2 = strip(ZR, sp); t2[HIX['ACME']] = h2
+        dc = cvaval(t2, ['ACME']) - R['cva_ACME']; hv = Nh*cdsv(ZR, h2, CDS['ACME'][2], 5.)
+        rows.append([sh, dc, hv, dc - hv])
+    R['hedge']['rows'] = rows; print('hedge N', round(Nh), [[round(x, 4) if i == 0 else round(x) for i, x in enumerate(r)] for r in rows])
+    # stress tests: full revaluation on the same paths
+    def sc(dzz=0., fx=1., m=1.): return cvaval(theta(ZR + dzz, S0*fx, {c: [s*m for s in CDS[c]] for c in CDS}))
+    R['stress'] = [['rates +100bp', sc(.01)], ['rates −100bp', sc(-.01)], ['EUR −15%', sc(0, .85)], ['EUR +15%', sc(0, 1.15)], ['spreads ×2', sc(0, 1, 2)], ['combined', sc(-.01, .85, 2)]]
+    for r in R['stress']: print('stress', r[0], round(r[1]), round(r[1] - cv))
+    # limits: peak PFE (after collateral) and CS01 per counterparty
+    LIMP = dict(ACME=5e6, BOREAL=5e6, CORVO=2e6); LIMC = dict(ACME=200., BOREAL=300., CORVO=100.)
+    R['limits'] = [[c, R['prof'][c + ('|csa' if CSA[c] else '|unc')]['peakPFE'], LIMP[c], float(sum(R['cs01'][c])), LIMC[c]] for c in NS]
+    for r in R['limits']: print('limit', r)
+    R['marg'] = {c: list((1 - REC)*P[(c, 'csa' if CSA[c] else 'unc')]['EEs']*(Q(H[c])[:-1] - Q(H[c])[1:])) for c in NS}
+    # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k
+    VV = {c: nsvals(th, c) for c in NS}
+    D = {c: dict(V=np.round(VV[c][JG][:, :300]/1e3).astype(int).tolist(), L=np.round(VV[c][JL][:, :300]/1e3).astype(int).tolist()) for c in NS}
+    json.dump(dict(R=R, D=D), open('res.json', 'w'), default=float)

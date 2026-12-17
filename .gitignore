@@ -1,3 +1,9 @@
+# xva-ccr: companion files copied in from autodiff-q and var-agg, and the mirror's output
+ad.q
+var.q
+res.json
+.DS_Store
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]

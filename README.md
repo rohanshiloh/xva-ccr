@@ -1,2 +1,50 @@
-# xva-ccr
-Counterparty Risk and xVA - Exposure Paths and the Price of a Counterparty, in q/KDB+
+# Counterparty Risk and xVA
+
+**Exposure Paths and the Price of a Counterparty, in q/KDB+**
+
+rohanshiloh@outlook.com
+
+A companion to *VaR Aggregation: Scenario Vectors and the Quantile*. VaR is a quantile of one P&L over historical days. xVA is an expectation over every future date, on Monte Carlo paths. This repo builds it in pure q:
+
+- Hull–White rates and GBM EURUSD, simulated exactly on a quarterly grid with a 10-day margin-of-risk twin
+- swaps and FX forwards in three netting sets, two of them under CSAs (threshold, MTA, MPoR)
+- EE, ENE, PFE 97.5%, EPE, effective EPE and EAD
+- hazards stripped from CDS spreads; CVA, DVA and FVA; Hull–White wrong-way risk
+- all fourteen CVA sensitivities from one backward pass of the autodiff tape, then SA-CVA capital (MAR50)
+- desk oversight: CVA P&L explain, a CDS hedge, stress tests and limits
+
+Open `xVA.html` for the paper.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `xVA.html` | The paper, with interactive figures, the source and the labs |
+| `xva.q` | The library: simulation, book, credit, exposure, CVA on the tape, wrong-way risk, SA-CVA, oversight |
+| `dump.q` | 30 tests, each PASS or FAIL |
+| `mirror.py` | `xva.q` in NumPy, with the tape in Python; every number in the paper comes from it |
+| `xva_check.py` | q against NumPy, QuantLib and the mirror, through PyKX |
+
+## Run
+
+`xva.q` loads two files from the companion repos. Copy them in; `.gitignore` keeps them out of commits.
+
+```
+cd ~/Code/xva-ccr && cp ../autodiff-q/ad.q ../var-agg/var.q .
+cd ~/Code/xva-ccr && q dump.q
+cd ~/Code/xva-ccr && python3 mirror.py
+cd ~/Code/xva-ccr && python3 xva_check.py
+```
+
+- `q dump.q` needs kdb+ 4.0 or later, or KDB-X. It uses no modules, so it also runs on kdb+ 4.1.
+- `mirror.py` needs only NumPy. It writes `res.json`, which `xva_check.py` reads.
+- `xva_check.py` needs `pip install pykx numpy QuantLib`, and a licensed PyKX so q runs embedded.
+
+## Status
+
+`q dump.q` passes all 30 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
+
+## Related
+
+- [Automatic Differentiation](https://rohanshiloh.github.io/autodiff-q/): the tape that `xva.q` is written in
+- VaR Aggregation (`var-agg`): strips, the axis rule and `.var.roll`

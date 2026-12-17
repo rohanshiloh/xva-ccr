@@ -1,0 +1,146 @@
+/ xva.q - exposure paths and the price of a counterparty, in q.
+/ A strip in the VaR paper was one position's P&L under each historical day. Here it is one netting set's value
+/ on each Monte Carlo path at one future date: an exposure cube, paths x dates. Its axis is `mc, not `h.
+/ Needs ad.q (the tape, from autodiff-q) and var.q (the generator, from var-agg) beside it.
+system"l ad.q"; system"l var.q";
+
+/ ======================= market: one curve, one FX rate, Hull-White =======================
+.xva.ZT:1 2 5 10f; .xva.ZR:.036 .034 .033 .034;                               / zero-rate pillars, linear, flat ends
+.xva.S0:1.10; .xva.RF:.022; .xva.SIGS:.09; .xva.RHO:-.25;                      / EURUSD, EUR rate, FX vol, FX-rates corr
+.xva.A:.05; .xva.SIG:.01;                                                      / Hull-White mean reversion and vol
+.xva.N:2000; .xva.K:20; .xva.TAU:.25; .xva.DEL:10%250;                         / paths, quarters, accrual, MPoR of 10 days
+.xva.GRID:.xva.TAU*1+til .xva.K; .xva.U:asc .xva.GRID,.xva.GRID-.xva.DEL;     / sim times: t-d, t, t+.25-d, t+.25 ...
+.xva.JG:1+2*til .xva.K; .xva.JL:2*til .xva.K;                                  / where t_k and t_k-d sit in U
+
+.xva.wz:{[t] t:(),t; tt:.xva.ZT[0]|.xva.ZT[3]&t; j:0|2&.xva.ZT bin tt;     / weights on the four pillars
+  f:(tt-.xva.ZT j)%.xva.ZT[j+1]-.xva.ZT j; {[j;f] @[4#0f;j,j+1;:;(1-f;f)]}'[j;f]}
+.xva.lnP0:{[zp;t] t:(),t; neg (t*.xva.wz t) mmu zp}                            / ln P(0,t), off the tape
+.xva.B:{[t;T] (1-exp neg .xva.A*T-t)%.xva.A}
+.xva.V:{[t;T] a:.xva.A; d:T-t; ((.xva.SIG*.xva.SIG)%a*a)*(((d+2*exp[neg a*d]%a)-exp[-2*a*d]%2*a)-1.5%a)}   / Var of the integral of x, t to T
+.xva.VI:{[t] a:.xva.A; e:exp neg a*t; ((.xva.SIG*.xva.SIG)%a*a)*((t-2*(1-e)%a)+(1-e*e)%2*a)}   / Var of the integral of x
+
+/ x and its integral I are simulated exactly and jointly, so the bank account is exact on any grid
+.xva.step:{[Z;s;j] x:s 0; I:s 1; W:s 2; d:.xva.U[j]-s 3; a:.xva.A; s2:.xva.SIG*.xva.SIG;
+  e:exp neg a*d; b:(1-e)%a; v1:s2*(1-e*e)%2*a; v2:(s2%a*a)*((d-2*b)+(1-e*e)%2*a); c:s2*((1-e)*1-e)%2*a*a;
+  e1:(sqrt v1)*Z[0;j]; e2:((c%sqrt v1)*Z[0;j])+(sqrt v2-c*c%v1)*Z[1;j];
+  ((x*e)+e1;I+(x*b)+e2;W+(sqrt d)*(.xva.RHO*Z[0;j])+(sqrt 1-.xva.RHO*.xva.RHO)*Z[2;j];.xva.U j)}
+.xva.sim:{[seed] M:count .xva.U; Z:.xva.N cut/: (M*.xva.N) cut .var.z[seed;3*M*.xva.N];
+  .xva.step[Z]\[(.xva.N#0f;.xva.N#0f;.xva.N#0f;0f);til M]}
+.xva.load:{[seed] S:.xva.sim seed; .xva.X:S[;0]; .xva.I:S[;1]; .xva.W:S[;2]; vi:.xva.VI .xva.U;
+  .xva.DI:exp neg .xva.I+.5*vi;                                                / D(0,u) = P0(u) * DI(u)
+  .xva.FXF:exp .xva.I+(.5*vi)+(.xva.SIGS*.xva.W)-.5*.xva.SIGS*.xva.SIGS*.xva.U;}  / S(u) = S0 e^-rf u / P0(u) * FXF(u)
+.xva.load 17;
+.xva.Gc:{[j;T] u:.xva.U j; exp (.5*(.xva.V[u;T]-.xva.V[0f;T])+.xva.V[0f;u])-.xva.B[u;T]*.xva.X j}   / P(u,T) = P0(T)/P0(u) * Gc (Brigo-Mercurio)
+
+/ ======================= the book: netting sets and CSAs =======================
+.xva.TR:([] id:`SW1`FX1`SW2`SW3`SW4`FX2`SW5`FX3; ns:`ACME`ACME`ACME`BOREAL`BOREAL`BOREAL`CORVO`CORVO;
+  typ:`swp`fxf`swp`swp`swp`fxf`swp`fxf; side:1 1 -1 -1 1 -1 1 1f; nt:5e7 2e7 2e7 1e8 6e7 4e7 4e7 3e7;
+  k:.033 1.125 .0335 .0325 .034 1.12 .032 1.14; T:5 2 3 5 4 1 5 3f)          / side +1: pay fixed, or buy EUR
+.xva.NS:`ACME`BOREAL`CORVO;
+.xva.CSA:.xva.NS!(();`H`M!2e6 5e5;`H`M!0 2.5e5);                               / threshold, minimum transfer; MPoR = DEL
+.xva.CDS:`ACME`BOREAL`CORVO`BANK!(.008 .011 .014;.006 .0075 .009;.025 .03 .035;.005 .0065 .008);
+.xva.REC:.4; .xva.SEG:0 1 3 5f; .xva.SF:.006;                                  / recovery, hazard segments, funding spread
+
+/ ======================= credit: hazards stripped from CDS spreads =======================
+.xva.QT:.xva.TAU*til 1+.xva.K;
+.xva.HM:{[t] 0f|(.xva.SEG[1+til 3]&t)-.xva.SEG til 3} each .xva.QT;           / time spent in each segment by t_k
+.xva.Q:{[h] exp neg .xva.HM mmu h}
+.xva.cdsv:{[zp;h;s;T] n:`long$T%.xva.TAU; q:exp neg (.xva.HM til n+1) mmu h; p:exp .xva.lnP0[zp;.xva.QT 1+til n];
+  ((1-.xva.REC)*sum p*(-1_q)-1_q)-s*.xva.TAU*sum p*1_q}                        / protection - premium, per unit notional
+.xva.strip:{[zp;sp] {[zp;sp;h;j] f:{[zp;sp;h;j;x] .xva.cdsv[zp;@[h;j;:;x];sp j;.xva.SEG j+1]}[zp;sp;h;j];
+  b:{[f;b] m:avg b; $[0<f m;(b 0;m);(m;b 1)]}[f]/[60;0 1f]; @[h;j;:;avg b]}[zp;sp]/[3#0f;til 3]}
+.xva.rpv01:{[zp;h;T] n:`long$T%.xva.TAU; .xva.TAU*sum exp[.xva.lnP0[zp;.xva.QT 1+til n]]*exp neg (.xva.HM 1+til n) mmu h}
+.xva.HIX:.xva.NS!5 6 7+/:3*til 3;                                              / where each name's hazards sit in theta
+.xva.theta:{[zp;s0;sp] zp,s0,raze .xva.strip[zp] each sp .xva.NS}              / theta: 4 zero rates, spot, 9 hazards
+
+/ ======================= revaluation on the tape =======================
+/ Every price below is written in the tape's verbs, so the CVA built from them has a gradient in one backward pass.
+/ The paths are constants; only theta (curve, spot, hazards) is on the tape.
+.xva.lp:{[zn;t] t:(),t; .ad.mm[neg t*.xva.wz t;zn]}                            / ln P0(t), a node
+.xva.fxv:{[th;tr;j;zn;u;T] l:.xva.lp[zn;u,T]; lu:.ad.ix[l;0];
+  a:.ad.ex .ad.sb[.ad.ix[l;1];lu];                                             / P0(T)/P0(u)
+  s:.ad.ml[.ad.ml[.ad.ix[th;4];.ad.ex .ad.ng lu];exp neg .xva.RF*T];          / S0 e^-rf T / P0(u)
+  f:.ad.sb[.ad.ml[s;.xva.FXF j];.ad.ml[.ad.ml[a;tr`k];.xva.Gc[j;T]]];
+  .ad.ml[f;tr[`side]*tr`nt]}
+.xva.swv:{[th;tr;j;t;zn;u;T] Ti:.xva.TAU*1+til `long$T%.xva.TAU; Tk:Ti where Ti>t+1e-9; n:count Tk;
+  l:.xva.lp[zn;u,t,Tk];
+  r:.ad.ex .ad.sb[.ad.ix[l;1+til n+1];.ad.ix[l;(n+1)#0]];                     / P0(t)/P0(u), P0(T_i)/P0(u)
+  wc:(tr[`k]*.xva.TAU)+Tk=last Tk;                                             / K tau, plus the notional at T_n
+  fl:.ad.ml[.ad.ix[r;0];.xva.Gc[j;t]];                                         / P(u,t): the float leg starts at t
+  fx:.ad.mm[.ad.ml[.ad.ix[r;1+til n];wc];.xva.Gc[j] each Tk];
+  .ad.ml[.ad.sb[fl;fx];tr[`side]*tr`nt]}
+.xva.val:{[th;tr;j;t] u:.xva.U j; T:tr`T; if[T<=t+1e-9; :(::)]; zn:.ad.ix[th;0 1 2 3];   / cash flows after t, valued at u
+  $[`fxf=tr`typ;.xva.fxv[th;tr;j;zn;u;T];.xva.swv[th;tr;j;t;zn;u;T]]}
+.xva.nsv:{[th;ns;j;t] v:.xva.val[th;;j;t] each .xva.TR where .xva.TR[`ns]=ns; v:v where not (::)~/:v;
+  $[count v;.ad.ad/[v];.ad.L .xva.N#0f]}
+/ collateral called at t-d on the trades still alive at t (the classical model: no cash flows inside the MPoR)
+.xva.expo:{[th;ns;k;csa] v:.xva.nsv[th;ns;.xva.JG k;.xva.GRID k]; if[not count csa; :(.ad.rl v;v)];
+  vl:.xva.nsv[th;ns;.xva.JL k;.xva.GRID k]; hm:csa[`H]+csa`M;
+  c:.ad.sb[.ad.rl .ad.sb[vl;hm];.ad.rl .ad.sb[.ad.ng vl;hm]];
+  w:.ad.sb[v;c]; (.ad.rl w;w)}                                                  / (exposure; value net of collateral)
+.xva.disc:{[th;k] .ad.ml[.ad.ex .ad.ix[.xva.lp[.ad.ix[th;0 1 2 3];.xva.GRID k];0];.xva.DI .xva.JG k]}
+.xva.cva:{[th;ns] csa:.xva.CSA ns; q:.ad.ex .ad.ng .ad.mm[.xva.HM;.ad.ix[th;.xva.HIX ns]];
+  dpd:.ad.sb[.ad.ix[q;til .xva.K];.ad.ix[q;1+til .xva.K]];
+  t:{[th;ns;csa;dpd;k] e:first .xva.expo[th;ns;k;csa];
+    ee:.ad.ml[.ad.sm .ad.ml[.xva.disc[th;k];e];1%.xva.N]; .ad.ml[ee;.ad.ix[dpd;k]]}[th;ns;csa;dpd] each til .xva.K;
+  .ad.ml[.ad.ad/[t];1-.xva.REC]}                                               / (1-R) sum EE*(t_k) dPD(t_k)
+.xva.f:{[th] .ad.ad/[.xva.cva[th] each .xva.NS]}                               / the book's CVA
+.xva.f1:{[ns;th] .xva.cva[th;ns]}                                              / one counterparty's
+
+/ central differences on the same paths: the slow way, kept to check the tape
+.xva.fd:{[f;th;h] {[f;th;h;j] e:h*j=til count th; (.ad.val[f;th+e]-.ad.val[f;th-e])%2*h}[f;th;h] each til count th}
+
+/ ======================= exposure profiles: the tape's values, read off =======================
+.xva.prof:{[th;ns;csa] .ad.reset[]; t:.ad.leaf th;
+  r:{[t;ns;csa;k] e:.xva.expo[t;ns;k;csa]; d:.ad.V .xva.disc[t;k]; ev:.ad.V e 0; w:0f&.ad.V e 1; (ev;w;d*ev;d*w)}[t;ns;csa] each til .xva.K;
+  E:r[;0]; ee:avg each E; eee:maxs ee;
+  `EE`PFE`ENE`EEs`ENEs`EPE`EEPE`EAD!(ee;{asc[x] -1+.var.m[.025;count x]} each E;avg each r[;1];avg each r[;2];avg each r[;3];
+    avg 4#ee;avg 4#eee;1.4*avg 4#eee)}                                         / PFE at 97.5%; EEPE over the first year
+.xva.cvap:{[p;h] q:.xva.Q h; (1-.xva.REC)*sum p[`EEs]*(-1_q)-1_q}
+.xva.dvap:{[p;hb] q:.xva.Q hb; neg (1-.xva.REC)*sum p[`ENEs]*(-1_q)-1_q}
+.xva.fvap:{[p;h;hb] s:1_(.xva.Q h)*.xva.Q hb; .xva.SF*.xva.TAU*(sum p[`EEs]*s;sum p[`ENEs]*s)}   / (FCA; FBA)
+.xva.nsvals:{[th;ns] .ad.reset[]; t:.ad.leaf th; {[t;ns;j] .ad.V .xva.nsv[t;ns;j;.xva.U j+0=j mod 2]}[t;ns] each til count .xva.U}
+
+/ ======================= wrong-way risk: hazard = exp(a_k + b V/1e7) (Hull and White, 2012) =======================
+/ a_k is solved each quarter so that the average path survival still matches the CDS curve; b = 0 gives back the CVA.
+.xva.wwr:{[th;ns;b] csa:.xva.CSA ns; q:.xva.Q th .xva.HIX ns; .ad.reset[]; t:.ad.leaf th;
+  V:{[t;ns;k] .ad.V .xva.nsv[t;ns;.xva.JG k;.xva.GRID k]}[t;ns] each til .xva.K;
+  DE:{[t;ns;csa;k] (.ad.V .xva.disc[t;k])*.ad.V first .xva.expo[t;ns;k;csa]}[t;ns;csa] each til .xva.K;
+  r:{[q;b;V;DE;s;k] S:s 0; f:{[S;b;v;a] S*exp neg .xva.TAU*exp a+b*v%1e7}[S;b;V k];
+    ab:{[f;qk;ab] m:avg ab; $[qk<avg f m;(m;ab 1);(ab 0;m)]}[f;q k+1]/[80;-30 5f];
+    S1:f avg ab; (S1;s[1]+avg DE[k]*S-S1)}[q;b;V;DE]/[(.xva.N#1f;0f);til .xva.K];
+  (1-.xva.REC)*r 1}
+
+/ ======================= SA-CVA: MAR50, delta only, no hedges =======================
+.xva.IRW:.0111 .0093 .0074 .0074; .xva.FXW:.11;                               / 1y 2y 5y 10y; FX
+.xva.IRC:(1 .91 .72 .55;.91 1 .87 .72;.72 .87 1 .91;.55 .72 .91 1f);
+.xva.CSB:([ns:`ACME`BOREAL`CORVO] bucket:3 2 7; cq:`IG`IG`HY; rw:.03 .05 .12);
+.xva.gam:{[a;b] $[a=b;0f;(2 3)~(min a,b;max a,b);.05;0f]}                    / cross-bucket: 2-3 5%, 2-7 and 3-7 0%
+.xva.jac:{[zp;sp] flip {[zp;sp;j] e:1e-6*j=til 3; (.xva.strip[zp;sp+e]-.xva.strip[zp;sp-e])%2e-6}[zp;sp] each til 3}  / dh/ds
+.xva.cs:{[g;J] {[g;J;c] (flip J c) mmu g .xva.HIX c}[g;J] each .xva.NS}        / CVA per unit spread, by tenor
+.xva.sacva:{[g;J] ws:.xva.IRW*4#g; kir:sqrt ws mmu .xva.IRC mmu ws; kfx:abs .xva.FXW*g[4]*.xva.S0;
+  w:(exec rw from .xva.CSB)*.xva.cs[g;J]; C:.9+.1*{x=/:x} til 3;               / tenor correlation 90%
+  kb:{[C;w] sqrt w mmu C mmu w}[C] each w; sb:(neg kb)|kb&sum each w;
+  bk:exec bucket from .xva.CSB; G:.xva.gam/:\:[bk;bk];
+  kcs:sqrt (sum kb*kb)+sum raze G*sb*/:sb;
+  `IR`FX`CCS`total`Kb!(kir;kfx;kcs;kir+kfx+kcs;kb)}
+
+/ ======================= desk oversight =======================
+.xva.explain:{[th;g;th1] d:th1-th; r:g[til 4] mmu d til 4; x:g[4]*d 4; c:(5_g) mmu 5_d;
+  f:.ad.val[.xva.f;th1]-.ad.val[.xva.f;th]; `rates`fx`credit`full`unexplained!(r;x;c;f;f-r+x+c)}
+.xva.hedge:{[th;ns;g;J;sh] cs01:1e-4*sum (.xva.cs[g;J]) .xva.NS?ns; h:th .xva.HIX ns;
+  n:cs01%1e-4*.xva.rpv01[.xva.ZR;h;5f]; v0:.ad.val[.xva.f1 ns;th];
+  rows:{[th;ns;n;v0;x] sp:.xva.CDS[ns]+x; h2:.xva.strip[.xva.ZR;sp]; t2:@[th;.xva.HIX ns;:;h2];
+    dc:.ad.val[.xva.f1 ns;t2]-v0; hv:n*.xva.cdsv[.xva.ZR;h2;.xva.CDS[ns] 2;5f]; (x;dc;hv;dc-hv)}[th;ns;n;v0] each sh;
+  (n;flip `shift`dCVA`hedge`net!flip rows)}
+.xva.sc:{[dz;fx;m] .ad.val[.xva.f;.xva.theta[.xva.ZR+dz;.xva.S0*fx;m*.xva.CDS]]}
+.xva.stress:{([] scenario:("rates +100bp";"rates -100bp";"EUR -15%";"EUR +15%";"spreads x2";"combined");
+  cva:(.xva.sc[.01;1;1];.xva.sc[-.01;1;1];.xva.sc[0;.85;1];.xva.sc[0;1.15;1];.xva.sc[0;1;2];.xva.sc[-.01;.85;2]))}
+.xva.LIM:([ns:.xva.NS] pfe:5e6 5e6 2e6; cs01:200 300 100f);
+.xva.limits:{[th;g;J] pk:{[th;c] max .xva.prof[th;c;.xva.CSA c]`PFE}[th] each .xva.NS; cs:1e-4*sum each .xva.cs[g;J];
+  update pfeBreach:peakPFE>pfeLim, cs01Breach:cs01>cs01Lim from
+    ([] ns:.xva.NS; peakPFE:pk; pfeLim:exec pfe from .xva.LIM; cs01:cs; cs01Lim:exec cs01 from .xva.LIM)}
+
+/ ======================= the one contract, again =======================
+/ exposure strips carry axis `mc. var.q's .var.roll refuses to add them to historical strips.
+.xva.cube:{[th;ns] V:.xva.nsvals[th;ns] .xva.JG; ([] ns:ns; date:.xva.GRID; axis:`mc; strip:V)}
