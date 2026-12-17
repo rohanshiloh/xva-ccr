@@ -89,8 +89,8 @@ CV:.xva.cvastr th;                                                          / CV
 .t.run["CVA VaR: delta-gamma, 99%";{abs 8500.19507278599-first exec VaR from .xva.cvavar[CV] where model=`dg};1e-3];
 .t.run["CVA VaR: delta alone misses by 2693";{abs 2693.424746160248-max abs CV[`dl]-CV`fr};1e-3];
 .t.run["CVA VaR: factor strips add to the delta strip";{max abs CV[`dl]-sum CV`ir`fx`cr};1e-6];
-.t.run["CVA VaR: the factors' VaRs overstate the whole";{v:exec VaR from .xva.cvavar[CV] where model in `ir`fx`cr; $[(sum v)>first exec VaR from .xva.cvavar[CV] where model=`dl;0f;1f]};0];
-.t.run["CVA VaR: the strip rolls up with the VaR desks";{H:.var.hist 501; I:.var.isp H; T:.var.pick[.var.build[.var.win[H;1];.var.win[I;1]];.var.target]; r:0!.var.roll[T,.xva.cvatab CV;enlist`desk]; max abs (first exec strip from r where desk=`xva)-CV`fr};1e-9];
+.t.run["CVA VaR: factor VaRs overstate the whole";{v:exec VaR from .xva.cvavar[CV] where model in `ir`fx`cr; $[(sum v)>first exec VaR from .xva.cvavar[CV] where model=`dl;0f;1f]};0];
+.t.run["CVA VaR: rolls up with the VaR desks";{H:.var.hist 501; I:.var.isp H; T:.var.pick[.var.build[.var.win[H;1];.var.win[I;1]];.var.target]; r:0!.var.roll[T,.xva.cvatab CV;enlist`desk]; max abs (first exec strip from r where desk=`xva)-CV`fr};1e-9];
 .t.run["CVA VaR: yesterday's window is refused";{X:.xva.cvatab CV; r:@[.var.roll[;enlist`desk];X,update axis:`$"hist.1d.0-499" from X;{x}]; $[r~"axis";0f;1f]};0];
 .t.run["CVA VaR: another seed, another CVA (seed 19)";{abs 80810.2087415151-.xva.reseed[19;{.ad.val[.xva.f;th]}]};1e-6];
 -1 $[.t.F;string[.t.F]," FAILED";"all passed"];
