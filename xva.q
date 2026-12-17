@@ -149,6 +149,22 @@ system"l ad.q"; system"l var.q";
   t:([] ns:.xva.NS; ead:s`EAD; imm:{[th;c] .xva.prof[th;c;.xva.CSA c]`EAD}[th] each .xva.NS; lev:.xva.lev each .xva.NS; rsf:nf[`sa] .xva.NS);
   update cap:.xva.COC*.08*rwa, levc:.xva.COC*.xva.LEVMIN*lev, fund:.xva.SF*rsf from update rwa:(.xva.RWS ns)*ead from t}   / costs per year
 
+/ ======================= securities financing: a repo and a securities loan with DOVER =======================
+/ GMRA and GMSLA are two master agreements, so two netting sets. Margined daily; repo-style MPoR is 5 days (CRE22).
+.xva.SFT:([] id:`RP1`SL1; agr:`GMRA`GMSLA; kind:`repo`sec; lent:5e7 2e7; coll:5.1e7 2.1e7; vol:.04 .25; hsup:.02 .2);
+.xva.SFTD:5; .xva.SFTH:.03; .xva.SFTRW:1f;
+.xva.ZS:.xva.N cut .var.z[23;2*.xva.N];                                          / collateral moves, on their own seed
+.xva.sftg:{[t;z] v:t[`vol]*sqrt .xva.SFTD%250; exp (v*z)-.5*v*v}
+.xva.sftV:{[t;z;sh] g:.xva.sftg[t;z]*1+sh; $[`repo=t`kind;t[`lent]-t[`coll]*g;(t[`lent]*g)-t`coll]}   / signed, before netting
+.xva.sfts:{[sh] V:{[t;z;s] .xva.sftV[t;z;s]}'[.xva.SFT;.xva.ZS;sh]; E:0f|V; m:-1+.var.m[.01;.xva.N];
+  x:{[m;e] `EE`PFE`hit!(avg e;asc[e] m;avg e>0)}[m] each E; tot:sum E; net:0f|sum V;   / x: a table, one row per trade
+  (.xva.SFT[`id],`DOVER)!(x 0;x 1;`EE`PFE`netEE`netPFE!(avg tot;asc[tot] m;avg net;asc[net] m))}
+.xva.suff:{[i] t:.xva.SFT i; g:asc .xva.sftg[t;.xva.ZS i]; m:-1+.var.m[.01;.xva.N];
+  mv:$[`repo=t`kind;1-g .xva.N-1+m;-1+g m]; buf:$[`sec=t`kind;-1+t[`coll]%t`lent;1-t[`lent]%t`coll];
+  `buffer`move99`ratio!(buf;mv;buf%mv)}                                         / haircut against the 99% 5-day adverse move
+.xva.cre22:{[t] sc:sqrt .xva.SFTD%10; $[`repo=t`kind;0f|t[`lent]-t[`coll]*1-t[`hsup]*sc;0f|(t[`lent]*1+t[`hsup]*sc)-t`coll]}
+.xva.sftcva:{[ee] (1-.xva.REC)*ee*1-exp neg .xva.SFTH}                          / one year, rolled, EE flat
+
 / ======================= SA-CVA: MAR50, delta only, no hedges =======================
 .xva.IRW:.0111 .0093 .0074 .0074; .xva.FXW:.11;                               / 1y 2y 5y 10y; FX
 .xva.IRC:(1 .91 .72 .55;.91 1 .87 .72;.72 .87 1 .91;.55 .72 .91 1f);

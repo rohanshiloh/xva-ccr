@@ -65,6 +65,13 @@ th1:.xva.theta[.xva.ZR+.0008;.xva.S0*.985;.xva.CDS+`ACME`BOREAL`CORVO!.0015 .000
 .t.run["incremental: CVA without SW1";{abs 16758.79050215686-.ad.val[.xva.f1`ACME;th]-.xva.without[`SW1;{.ad.val[.xva.f1`ACME;th]}]};1e-6];
 .t.run["quote: the payer is a rebate to BOREAL, bp";{abs -0.5149257990062768-.xva.quote[th;.xva.NEWTR]`bp};1e-7];
 .t.run["quote: and a charge to ACME, bp";{abs 0.8969213915864265-.xva.quote[th;@[.xva.NEWTR;`id`ns;:;`SW7`ACME]]`bp};1e-7];
+.t.run["SFT: the securities loan's EE";{abs 27907.981568269177-.xva.sfts[0 0f][`SL1;`EE]};1e-6];
+.t.run["SFT: DOVER's PFE 99%, two agreements";{abs 704924.0251033641-.xva.sfts[0 0f][`DOVER;`PFE]};1e-6];
+.t.run["SFT: GMRA and GMSLA do not net";{r:.xva.sfts[0 0f]`DOVER; $[r[`EE]>r`netEE;0f;1f]};0];
+.t.run["SFT: the repo's haircut suffices";{abs 1.5319527943973354-.xva.suff[0]`ratio};1e-9];
+.t.run["SFT: the loan's margin does not";{s:.xva.suff 1; $[s[`ratio]<1;abs 0.08524620125516824-s`move99;1f]};1e-12];
+.t.run["SFT: CRE22 exposure of the loan";{abs 1828427.1247461885-.xva.cre22 .xva.SFT 1};1e-6];
+.t.run["SFT: bonds -10%, stock +20%";{abs 7102826.96676933-.xva.sfts[-.1 .2][`DOVER;`EE]};1e-6];
 .t.run["limits: ACME breaches both, nobody else";{l:.xva.limits[th;L 1;J]; $[(100b~l`pfeBreach)&100b~l`cs01Breach;0f;1f]};0];
 .t.run["run ID: the cube is `mc.s17.hw05";{$[`mc.s17.hw05~first exec axis from .xva.cube[th;`ACME];0f;1f]};0];
 .t.run["the VaR roll refuses two Monte Carlo seeds";{X:1#.xva.cube[th;`ACME]; r:@[.var.roll[;enlist`ns];X,update axis:`mc.s19.hw05 from X;{x}]; $[r~"axis";0f;1f]};0];

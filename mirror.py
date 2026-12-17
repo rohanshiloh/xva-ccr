@@ -317,6 +317,35 @@ def quote(th, tr):
     tot = d['cva'] + d['fva'] + kva
     return dict(cva=d['cva'], fva=d['fva'], dcap=d['cap'], kva=kva, total=tot, bp=1e4*tot/(tr['nt']*annuity(tr['T'])))
 
+# ======================= securities financing: a repo and a securities loan with DOVER =======================
+# Two master agreements (GMRA for the repo, GMSLA for the loan) are two netting sets: they do not net with each other.
+# Margined daily; the margin period for repo-style SFTs is 5 business days (CRE22). Collateral prices are drawn on their own seed.
+SFT = [dict(id='RP1', agr='GMRA', kind='repo', lent=5e7, coll=5.1e7, vol=.04, hsup=.02),     # lend cash, hold govt bonds
+       dict(id='SL1', agr='GMSLA', kind='sec', lent=2e7, coll=2.1e7, vol=.25, hsup=.20)]      # lend equities, hold cash
+SFTD = 5; SFTH = .03; SFTRW = 1.00                                                            # MPoR days, hazard, risk weight
+ZS = z(23, 2*N).reshape(2, N)
+def sftg(t, z_, d=SFTD): v = t['vol']*math.sqrt(d/250); return np.exp(v*z_ - .5*v*v)          # collateral or loaned-stock move
+def sftE(t, z_, shock=0.):
+    g = sftg(t, z_)*(1 + shock)
+    return np.maximum(t['lent'] - t['coll']*g, 0) if t['kind'] == 'repo' else np.maximum(t['lent']*g - t['coll'], 0)
+def sfts(shock=(0., 0.)):
+    E = [sftE(t, ZS[i], shock[i]) for i, t in enumerate(SFT)]
+    m99 = math.ceil(N*.99 - 1e-9) - 1
+    out = {t['id']: dict(EE=float(E[i].mean()), PFE=float(np.sort(E[i])[m99]), hit=float((E[i] > 0).mean())) for i, t in enumerate(SFT)}
+    tot = E[0] + E[1]; net = np.maximum(sum(np.where(t['kind'] == 'repo', t['lent'] - t['coll']*sftg(t, ZS[i])*(1 + shock[i]), t['lent']*sftg(t, ZS[i])*(1 + shock[i]) - t['coll']) for i, t in enumerate(SFT)), 0)
+    out['DOVER'] = dict(EE=float(tot.mean()), PFE=float(np.sort(tot)[m99]), netEE=float(net.mean()), netPFE=float(np.sort(net)[m99]))
+    return out
+def suff(t):                                                                     # margin sufficiency: buffer against the 99% 5-day move
+    g = sftg(t, ZS[SFT.index(t)]); m = math.ceil(N*.99 - 1e-9) - 1
+    move = (1 - np.sort(g)[N - 1 - m]) if t['kind'] == 'repo' else (np.sort(g)[m] - 1)    # bonds falling, or the stock lent rising
+    buf = t['coll']/t['lent'] - 1 if t['kind'] == 'sec' else 1 - t['lent']/t['coll']
+    return dict(buffer=buf, move99=float(move), ratio=buf/float(move))
+def cre22(t):                                                                    # CRE22 comprehensive approach, 10-day haircuts scaled to 5 days
+    sc = math.sqrt(SFTD/10)
+    if t['kind'] == 'repo': return max(0., t['lent'] - t['coll']*(1 - t['hsup']*sc))
+    return max(0., t['lent']*(1 + t['hsup']*sc) - t['coll'])
+def sftcva(ee): return (1 - REC)*ee*(1 - math.exp(-SFTH))                     # one year, rolled, EE flat
+
 if __name__ == '__main__':
     R = {}; th = theta()
     # the martingale checks: the simulation prices today's curve and today's FX forward
@@ -424,6 +453,11 @@ if __name__ == '__main__':
     R['quote'] = dict(BOREAL=quote(th, NEWTR), ACME=quote(th, NA)); print('quote', R['quote'])
     ev, eg = euler(th); R['euler'] = dict(total=ev, w=list(eg)); print('euler', ev, np.round(eg))
     R['incr'] = {t['id']: R['cva_' + t['ns']] - without(t['id'], lambda: cvaval(th, [t['ns']])) for t in TR}; print('incr', {k: round(v) for k, v in R['incr'].items()})
+    # securities financing
+    R['sft'] = sfts(); R['sft_stress'] = sfts((-.10, .20)); R['suff'] = {t['id']: suff(t) for t in SFT}
+    R['cre22'] = {t['id']: cre22(t) for t in SFT}; R['sftcva'] = sftcva(R['sft']['DOVER']['EE'])
+    R['sftrwa'] = SFTRW*sum(R['cre22'].values())
+    print('sft', R['sft']); print('sft stress', R['sft_stress']); print('suff', R['suff']); print('cre22', R['cre22'], 'cva', R['sftcva'], 'rwa', R['sftrwa'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k
     VV = {c: nsvals(th, c) for c in NS}
     D = {c: dict(V=np.round(VV[c][JG][:, :300]/1e3).astype(int).tolist(), L={d: np.round(VV[c][JL[d]][:, :300]/1e3).astype(int).tolist() for d in DAYS}) for c in NS}
