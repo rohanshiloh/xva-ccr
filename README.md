@@ -1,8 +1,6 @@
 # Counterparty Risk and xVA
 
-**Exposure Paths and the Price of a Counterparty, in q/KDB+**
-
-rohanshiloh@outlook.com
+**[Exposure Paths and the Price of a Counterparty, in q/KDB+](https://rohanshiloh.github.io/xva-ccr/xVA.html)**
 
 A companion to [*VaR Aggregation: Scenario Vectors and the Quantile*](https://rohanshiloh.github.io/var-agg/) and [*Automatic Differentiation*](https://rohanshiloh.github.io/autodiff-q/). VaR is a quantile of one P&L over historical days. xVA is an expectation over every future date, on Monte Carlo paths. This repo builds it in pure q:
 
@@ -13,7 +11,7 @@ A companion to [*VaR Aggregation: Scenario Vectors and the Quantile*](https://ro
 - all fourteen CVA sensitivities from one backward pass of the autodiff tape, then SA-CVA capital (MAR50)
 - desk oversight: CVA P&L explain, a CDS hedge, stress tests and limits
 
-Open `xVA.html` for the paper.
+Read the paper: [rohanshiloh.github.io/xva-ccr/xVA.html](https://rohanshiloh.github.io/xva-ccr/xVA.html)
 
 ## Files
 
