@@ -72,12 +72,15 @@ system"l ad.q"; system"l var.q";
   .ad.ml[.ad.sb[fl;fx];tr[`side]*tr`nt]}
 .xva.val:{[th;tr;j;t] u:.xva.U j; T:tr`T; if[T<=t+1e-9; :(::)]; zn:.ad.ix[th;0 1 2 3];   / cash flows after t, valued at u
   $[`fxf=tr`typ;.xva.fxv[th;tr;j;zn;u;T];.xva.swv[th;tr;j;t;zn;u;T]]}
-.xva.nsv:{[th;ns;j;t] v:.xva.val[th;;j;t] each .xva.TR where .xva.TR[`ns]=ns; v:v where not (::)~/:v;
+.xva.WON:0b;                                                                   / on: theta carries a notional multiplier per trade
+.xva.nsv:{[th;ns;j;t] ix:where .xva.TR[`ns]=ns; v:.xva.val[th;;j;t] each .xva.TR ix; k:where not (::)~/:v;
+  v:$[.xva.WON;{[th;x;i] .ad.ml[x;.ad.ix[th;14+i]]}[th]'[v k;ix k];v k];
   $[count v;.ad.ad/[v];.ad.L .xva.N#0f]}
 / collateral called at t-d on the trades still alive at t (the classical model: no cash flows inside the MPoR)
 .xva.expo:{[th;ns;k;csa] v:.xva.nsv[th;ns;.xva.JG k;.xva.GRID k]; if[not count csa; :(.ad.rl v;v)];
   vl:.xva.nsv[th;ns;.xva.JL[csa`D] k;.xva.GRID k]; hm:csa[`H]+csa`M;
-  c:.ad.sb[.ad.rl .ad.sb[vl;hm];.ad.rl .ad.sb[.ad.ng vl;hm]];
+  rc:.ad.rl .ad.sb[vl;hm]; hc:0f^csa`HC;                                      / collateral held, after any haircut stress
+  c:.ad.sb[$[hc>0;.ad.ml[rc;1-hc];rc];.ad.rl .ad.sb[.ad.ng vl;hm]];
   w:.ad.sb[v;c]; (.ad.rl w;w)}                                                  / (exposure; value net of collateral)
 .xva.disc:{[th;k] .ad.ml[.ad.ex .ad.ix[.xva.lp[.ad.ix[th;0 1 2 3];.xva.GRID k];0];.xva.DI .xva.JG k]}
 .xva.cva:{[th;ns] csa:.xva.CSA ns; q:.ad.ex .ad.ng .ad.mm[.xva.HM;.ad.ix[th;.xva.HIX ns]];
@@ -177,6 +180,36 @@ system"l ad.q"; system"l var.q";
 .xva.limits:{[th;g;J] pk:{[th;c] max .xva.prof[th;c;.xva.CSA c]`PFE}[th] each .xva.NS; cs:1e-4*sum each .xva.cs[g;J];
   update pfeBreach:peakPFE>pfeLim, cs01Breach:cs01>cs01Lim from
     ([] ns:.xva.NS; peakPFE:pk; pfeLim:exec pfe from .xva.LIM; cs01:cs; cs01Lim:exec cs01 from .xva.LIM)}
+
+/ ======================= exposure explain: market, then trades, then collateral =======================
+.xva.NEWTR:`id`ns`typ`side`nt`k`T!(`SW6;`BOREAL;`swp;1f;3e7;.0338;3f);         / today's new trade: pay fixed 3y
+.xva.withtr:{[tr;f] old:.xva.TR; .xva.TR,:tr; r:@[f;::;{[o;e] .xva.TR:o; 'e}[old]]; .xva.TR:old; r}
+.xva.pfex:{[th;th1;ns;tr;csa1] m:{(x`EEPE;max x`PFE)};
+  a:m .xva.prof[th;ns;.xva.CSA ns]; b:m .xva.prof[th1;ns;.xva.CSA ns];
+  c:.xva.withtr[tr;{[th1;ns;m;x] m .xva.prof[th1;ns;.xva.CSA ns]}[th1;ns;m]];
+  d:.xva.withtr[tr;{[th1;ns;csa1;m;x] m .xva.prof[th1;ns;csa1]}[th1;ns;csa1;m]];
+  ([] measure:`EEPE`PFE; yesterday:a; market:b-a; trades:c-b; collateral:d-c; today:d)}
+
+/ ======================= pricing a new deal =======================
+.xva.without:{[tid;f] old:.xva.TR; .xva.TR:select from .xva.TR where not id=tid; r:@[f;::;{[o;e] .xva.TR:o; 'e}[old]]; .xva.TR:old; r}
+.xva.euler:{[th] .xva.WON:1b; r:@[.ad.lg[.xva.f];th,(count .xva.TR)#1f;{.xva.WON:0b; 'x}]; .xva.WON:0b; (r 0;14_r 1)}   / w dCVA/dw at w = 1
+.xva.annuity:{[T] Ti:.xva.TAU*1+til `long$T%.xva.TAU; .xva.TAU*sum exp .xva.lnP0[.xva.ZR;Ti]}
+.xva.kfac:{[T] Ti:.xva.TAU*1+til `long$T%.xva.TAU; .xva.TAU*sum exp[.xva.lnP0[.xva.ZR;Ti]]*(.xva.TAU+T-Ti)%T}   / capital amortising to zero
+.xva.xvans:{[th;ns] p:.xva.prof[th;ns;.xva.CSA ns]; f:.xva.fvap[p;th .xva.HIX ns;.xva.strip[.xva.ZR;.xva.CDS`BANK]];
+  `cva`fva`cap!(.xva.cvap[p;th .xva.HIX ns];sum f;.08*(.xva.RWS ns)*.xva.saccr[ns;0N]`EAD)}
+.xva.quote:{[th;tr] a:.xva.xvans[th;tr`ns]; b:.xva.withtr[tr;{[th;ns;x] .xva.xvans[th;ns]}[th;tr`ns]]; d:b-a;
+  kva:.xva.COC*d[`cap]*.xva.kfac tr`T; tot:d[`cva]+d[`fva]+kva;
+  `cva`fva`dcap`kva`total`bp!(d`cva;d`fva;d`cap;kva;tot;1e4*tot%tr[`nt]*.xva.annuity tr`T)}
+
+/ ======================= controls on the cube: each returns the rows that are wrong =======================
+.xops.shape:{[C] raze {[ns;V] ns,/:where {(.xva.N<>count x)|any not x within -1e300 1e300} each V}'[key C;value C]}   / length, null or inf
+.xops.ref:{t:.xva.TR; (exec id from t where not ns in key .xva.CSA),(exec id from t where not ns in key .xva.CDS),
+  exec id from t where 1<(count each group t`id) id}                           / unknown netting set or name, duplicate id
+.xops.recon:{[th;ns;k] .ad.reset[]; t:.ad.leaf th; v:.ad.V .xva.nsv[t;ns;.xva.JG k;.xva.GRID k];
+  s:sum {.ad.V x} each {x where not (::)~/:x} .xva.val[t;;.xva.JG k;.xva.GRID k] each .xva.TR where .xva.TR[`ns]=ns;
+  max abs v-s}                                                                 / the netting set = the sum of its trades
+.xops.mart:{.xva.U where (abs -1+avg each .xva.DI)>3*(dev each .xva.DI)%sqrt .xva.N}   / dates whose discounting drifts
+.xops.stale:{[C0;C1] $[(C0[`run]~C1`run)&(C0`cube)~C1`cube;`stale;`fresh]}      / same run ID and same numbers: not rerun
 
 / ======================= the one contract, again =======================
 / exposure strips carry the run's axis, `mc.s17.hw05: seed and calibration. .var.roll refuses history, and other runs.

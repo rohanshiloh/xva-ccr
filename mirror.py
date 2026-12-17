@@ -139,8 +139,10 @@ def value(tp, th, tr, j, t):                                                    
     fl = tp.ml(tp.ix(r, 0), Gc(j, t))                                               # P(u,t): the float leg starts at t
     fx = tp.mm(tp.ml(tp.ix(r, list(range(1, len(Tk) + 1))), wc), G)                 # Σ (Kτ + 1 at T_n) P(u,T_i)
     return tp.ml(tp.sb(fl, fx), tr['side']*tr['nt'])
+WON = [False]                                                                  # on: theta carries a notional multiplier per trade
 def nsv(tp, th, ns, j, t):
-    v = [value(tp, th, tr, j, t) for tr in TR if tr['ns'] == ns]; v = [x for x in v if x is not None]
+    v = [(i, value(tp, th, tr, j, t)) for i, tr in enumerate(TR) if tr['ns'] == ns]
+    v = [tp.ml(x, tp.ix(th, 14 + i)) if WON[0] else x for i, x in v if x is not None]
     if not v: return tp.L(np.zeros(N))
     o = v[0]
     for x in v[1:]: o = tp.ad(o, x)
@@ -149,7 +151,8 @@ def expo(tp, th, ns, k, csa):                                                   
     v = nsv(tp, th, ns, JG[k], GRID[k])
     if csa is None: return tp.rl(v), v
     vl = nsv(tp, th, ns, JL[csa['D']][k], GRID[k]); hm = csa['H'] + csa['M']                 # classical model: no cash flows in the MPoR
-    c = tp.sb(tp.rl(tp.sb(vl, hm)), tp.rl(tp.sb(tp.ng(vl), hm)))
+    rc = tp.rl(tp.sb(vl, hm)); hc = csa.get('HC', 0.)                              # collateral held, after any haircut stress
+    c = tp.sb(tp.ml(rc, 1 - hc) if hc else rc, tp.rl(tp.sb(tp.ng(vl), hm)))
     w = tp.sb(v, c); return tp.rl(w), w
 def disc(tp, th, k): return tp.ml(tp.ex(tp.ix(lnp0(tp, tp.ix(th, [0, 1, 2, 3]), [GRID[k]]), 0)), DI[JG[k]])  # D(0,t_k) per path
 def cva(tp, th, ns, hix, csa):
@@ -272,6 +275,48 @@ def nsfr():
     return dict(assets=A, liab=Lb, gross=gl, RSF=max(A - Lb, 0) + .05*gl, sa={c: max(nd[c], 0) + .05*max(-vs[c], 0) for c in NS})
 COC = .10; LEVMIN = .03                                                       # hurdle rate on capital, minimum leverage ratio
 
+# ======================= exposure explain: market, then trades, then collateral =======================
+NEWTR = dict(id='SW6', ns='BOREAL', typ='swp', side=1, nt=3e7, k=.0338, T=3.)     # today's new trade: pay fixed 3y
+def withtr(tr, f):
+    TR.append(tr)
+    try: return f()
+    finally: TR.pop()
+def pfex(th, th1, ns, tr, csa1):
+    m = lambda p: dict(EEPE=p['EEPE'], PFE=float(p['PFE'].max()))
+    a = m(profiles(th, ns, CSA[ns])); b = m(profiles(th1, ns, CSA[ns]))
+    c = withtr(tr, lambda: m(profiles(th1, ns, CSA[ns]))); d = withtr(tr, lambda: m(profiles(th1, ns, csa1)))
+    return {k: dict(yesterday=a[k], market=b[k] - a[k], trades=c[k] - b[k], collateral=d[k] - c[k], today=d[k]) for k in a}
+
+# ======================= controls on the cube: each returns the rows that are wrong =======================
+def ck_shape(cube): return [(ns, k) for ns, V in cube.items() for k, v in enumerate(V) if len(v) != N or not np.all(np.isfinite(v))]
+def ck_ref(): return [t['id'] for t in TR if t['ns'] not in CSA or t['ns'] not in CDS] + [t['id'] for t in TR if [x['id'] for x in TR].count(t['id']) > 1]
+def ck_recon(th, ns, k):                                                         # the netting set = the sum of its trades
+    tp = Tape(); t = tp.leaf(th); v = tp.v(nsv(tp, t, ns, JG[k], GRID[k]))
+    s = sum(tp.v(x) for x in (value(tp, t, tr, JG[k], GRID[k]) for tr in TR if tr['ns'] == ns) if x is not None)
+    return float(np.max(np.abs(v - s)))
+def ck_mart(): return [float(U[j]) for j in range(len(U)) if abs(DI[j].mean() - 1) > 3*DI[j].std()/math.sqrt(N)]
+
+# ======================= pricing a new deal =======================
+def without(tid, f):
+    i = [t['id'] for t in TR].index(tid); tr = TR.pop(i)
+    try: return f()
+    finally: TR.insert(i, tr)
+def euler(th):                                                                   # each trade's share: w_i dCVA/dw_i at w = 1
+    WON[0] = True
+    try: v, g = cvagrad(np.concatenate([th, np.ones(len(TR))]))
+    finally: WON[0] = False
+    return v, g[14:]
+def annuity(T): Ti = TAU*np.arange(1, int(round(T/TAU)) + 1); return TAU*np.sum(np.exp(lnP0(ZR, Ti)))
+def kfac(T): Ti = TAU*np.arange(1, int(round(T/TAU)) + 1); return TAU*np.sum(np.exp(lnP0(ZR, Ti))*(T - Ti + TAU)/T)  # capital amortising to zero
+def xvans(th, ns):
+    p = profiles(th, ns, CSA[ns]); hb = strip(ZR, CDS['BANK']); fc, fb = fva_p(p, th[HIX[ns]], hb)
+    return dict(cva=cva_p(p, th[HIX[ns]]), fva=fc + fb, cap=.08*RWS[ns]*saccr(ns)['EAD'])
+def quote(th, tr):
+    a = xvans(th, tr['ns']); b = withtr(tr, lambda: xvans(th, tr['ns']))
+    d = {k: b[k] - a[k] for k in a}; kva = COC*d['cap']*kfac(tr['T'])
+    tot = d['cva'] + d['fva'] + kva
+    return dict(cva=d['cva'], fva=d['fva'], dcap=d['cap'], kva=kva, total=tot, bp=1e4*tot/(tr['nt']*annuity(tr['T'])))
+
 if __name__ == '__main__':
     R = {}; th = theta()
     # the martingale checks: the simulation prices today's curve and today's FX forward
@@ -362,6 +407,23 @@ if __name__ == '__main__':
     R['saccr_int'] = {c: saccr(c, mpint(MPA[c]))['EAD'] for c in MPA}
     for c in NS: print('saccr', c, {k: round(v, 4) if k == 'mult' else round(v) for k, v in S[c].items()}, 'rwa', round(R['rwa'][c]), 'lev', round(R['lev'][c]), 'imm', round(R['imm'][c]), 'cost', {k: round(v) for k, v in R['cost'][c].items()})
     print('nsfr', {k: (round(v) if not isinstance(v, dict) else {a: round(b) for a, b in v.items()}) for k, v in NF.items()}, 'ead at internal mpor', R['saccr_int'])
+    # exposure explain for BOREAL: the explain day's market, a new 3y payer, then the threshold cut to 1mm
+    R['pfex'] = pfex(th, th1, 'BOREAL', NEWTR, dict(CSA['BOREAL'], H=1e6)); print('pfex', R['pfex'])
+    # collateral stress: CORVO posts HY bonds; shock the market and the collateral together
+    def cs(thx, hc): p = profiles(thx, 'CORVO', dict(CSA['CORVO'], HC=hc)); return dict(cva=cva_p(p, thx[HIX['CORVO']]), PFE=float(p['PFE'].max()))
+    thS = theta(ZR, S0*1.15, {c: [x*2 for x in CDS[c]] for c in CDS})
+    R['cstress'] = [['base', cs(th, 0.)], ['collateral −15%', cs(th, .15)], ['market: spreads ×2, EUR +15%', cs(thS, 0.)], ['both together', cs(thS, .15)]]
+    for r in R['cstress']: print('cstress', r[0], {k: round(v) for k, v in r[1].items()})
+    # controls
+    cube = {c: nsvals(th, c)[JG] for c in NS}
+    R['ck'] = dict(shape=ck_shape(cube), ref=ck_ref(), recon=max(ck_recon(th, c, k) for c in NS for k in (0, 7, 15)), mart=ck_mart())
+    bad = {c: v.copy() for c, v in cube.items()}; bad['CORVO'][4][17] = np.nan
+    R['ck']['shape_bad'] = ck_shape(bad); print('controls', R['ck'])
+    # pricing a new deal: the same 3y payer, quoted to BOREAL (it offsets) and to ACME (it adds)
+    NA = dict(NEWTR, id='SW7', ns='ACME')
+    R['quote'] = dict(BOREAL=quote(th, NEWTR), ACME=quote(th, NA)); print('quote', R['quote'])
+    ev, eg = euler(th); R['euler'] = dict(total=ev, w=list(eg)); print('euler', ev, np.round(eg))
+    R['incr'] = {t['id']: R['cva_' + t['ns']] - without(t['id'], lambda: cvaval(th, [t['ns']])) for t in TR}; print('incr', {k: round(v) for k, v in R['incr'].items()})
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k
     VV = {c: nsvals(th, c) for c in NS}
     D = {c: dict(V=np.round(VV[c][JG][:, :300]/1e3).astype(int).tolist(), L={d: np.round(VV[c][JL[d]][:, :300]/1e3).astype(int).tolist() for d in DAYS}) for c in NS}
