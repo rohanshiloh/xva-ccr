@@ -24,6 +24,7 @@ system"l ad.q"; system"l var.q";
   e:exp neg a*d; b:(1-e)%a; v1:s2*(1-e*e)%2*a; v2:(s2%a*a)*((d-2*b)+(1-e*e)%2*a); c:s2*((1-e)*1-e)%2*a*a;
   e1:(sqrt v1)*Z[0;j]; e2:((c%sqrt v1)*Z[0;j])+(sqrt v2-c*c%v1)*Z[1;j];
   ((x*e)+e1;I+(x*b)+e2;W+(sqrt d)*(.xva.RHO*Z[0;j])+(sqrt 1-.xva.RHO*.xva.RHO)*Z[2;j];.xva.U j)}
+/ all paths at once: 3 normals per path per date from the VaR paper's generator, scanned through .xva.step
 .xva.sim:{[seed] M:count .xva.U; Z:.xva.N cut/: (M*.xva.N) cut .var.z[seed;3*M*.xva.N];
   .xva.step[Z]\[(.xva.N#0f;.xva.N#0f;.xva.N#0f;0f);til M]}
 .xva.load:{[seed] .xva.RUN:`$"mc.s",string[seed],".hw",-2#"0",string `long$100*.xva.A;   / the run's identity
@@ -46,10 +47,13 @@ system"l ad.q"; system"l var.q";
 .xva.QT:.xva.TAU*til 1+.xva.K;
 .xva.HM:{[t] 0f|(.xva.SEG[1+til 3]&t)-.xva.SEG til 3} each .xva.QT;           / time spent in each segment by t_k
 .xva.Q:{[h] exp neg .xva.HM mmu h}
+/ a CDS's value per unit notional at spread s and maturity T, paid quarterly: zero at par
 .xva.cdsv:{[zp;h;s;T] n:`long$T%.xva.TAU; q:exp neg (.xva.HM til n+1) mmu h; p:exp .xva.lnP0[zp;.xva.QT 1+til n];
   ((1-.xva.REC)*sum p*(-1_q)-1_q)-s*.xva.TAU*sum p*1_q}                        / protection - premium, per unit notional
+/ bootstrap: one hazard per segment (0-1y, 1-3y, 3-5y), each found by 60 halvings so its CDS prices at par
 .xva.strip:{[zp;sp] {[zp;sp;h;j] f:{[zp;sp;h;j;x] .xva.cdsv[zp;@[h;j;:;x];sp j;.xva.SEG j+1]}[zp;sp;h;j];
   b:{[f;b] m:avg b; $[0<f m;(b 0;m);(m;b 1)]}[f]/[60;0 1f]; @[h;j;:;avg b]}[zp;sp]/[3#0f;til 3]}
+/ risky annuity: the value of 1 a year of premium, paid quarterly until default or T
 .xva.rpv01:{[zp;h;T] n:`long$T%.xva.TAU; .xva.TAU*sum exp[.xva.lnP0[zp;.xva.QT 1+til n]]*exp neg (.xva.HM 1+til n) mmu h}
 .xva.HIX:.xva.NS!5 6 7+/:3*til 3;                                              / where each name's hazards sit in theta
 .xva.theta:{[zp;s0;sp] zp,s0,raze .xva.strip[zp] each sp .xva.NS}              / theta: 4 zero rates, spot, 9 hazards
@@ -58,11 +62,13 @@ system"l ad.q"; system"l var.q";
 / Every price below is written in the tape's verbs, so the CVA built from them has a gradient in one backward pass.
 / The paths are constants; only theta (curve, spot, hazards) is on the tape.
 .xva.lp:{[zn;t] t:(),t; .ad.mm[neg t*.xva.wz t;zn]}                            / ln P0(t), a node
+/ an FX forward's value on path j at date u, written in tape verbs
 .xva.fxv:{[th;tr;j;zn;u;T] l:.xva.lp[zn;u,T]; lu:.ad.ix[l;0];
   a:.ad.ex .ad.sb[.ad.ix[l;1];lu];                                             / P0(T)/P0(u)
   s:.ad.ml[.ad.ml[.ad.ix[th;4];.ad.ex .ad.ng lu];exp neg .xva.RF*T];          / S0 e^-rf T / P0(u)
   f:.ad.sb[.ad.ml[s;.xva.FXF j];.ad.ml[.ad.ml[a;tr`k];.xva.Gc[j;T]]];
   .ad.ml[f;tr[`side]*tr`nt]}
+/ a swap on path j at date t: the floating leg less the fixed coupons still to come, all on the tape
 .xva.swv:{[th;tr;j;t;zn;u;T] Ti:.xva.TAU*1+til `long$T%.xva.TAU; Tk:Ti where Ti>t+1e-9; n:count Tk;
   l:.xva.lp[zn;u,t,Tk];
   r:.ad.ex .ad.sb[.ad.ix[l;1+til n+1];.ad.ix[l;(n+1)#0]];                     / P0(t)/P0(u), P0(T_i)/P0(u)
@@ -70,9 +76,11 @@ system"l ad.q"; system"l var.q";
   fl:.ad.ml[.ad.ix[r;0];.xva.Gc[j;t]];                                         / P(u,t): the float leg starts at t
   fx:.ad.mm[.ad.ml[.ad.ix[r;1+til n];wc];.xva.Gc[j] each Tk];
   .ad.ml[.ad.sb[fl;fx];tr[`side]*tr`nt]}
+/ one trade on one path date, or (::) once it has matured
 .xva.val:{[th;tr;j;t] u:.xva.U j; T:tr`T; if[T<=t+1e-9; :(::)]; zn:.ad.ix[th;0 1 2 3];   / cash flows after t, valued at u
   $[`fxf=tr`typ;.xva.fxv[th;tr;j;zn;u;T];.xva.swv[th;tr;j;t;zn;u;T]]}
 .xva.WON:0b;                                                                   / on: theta carries a notional multiplier per trade
+/ a netting set's value: the sum of its live trades. With WON set, each trade is scaled by a notional multiplier on the tape
 .xva.nsv:{[th;ns;j;t] ix:where .xva.TR[`ns]=ns; v:.xva.val[th;;j;t] each .xva.TR ix; k:where not (::)~/:v;
   v:$[.xva.WON;{[th;x;i] .ad.ml[x;.ad.ix[th;14+i]]}[th]'[v k;ix k];v k];
   $[count v;.ad.ad/[v];.ad.L .xva.N#0f]}
@@ -82,6 +90,7 @@ system"l ad.q"; system"l var.q";
   rc:.ad.rl .ad.sb[vl;hm]; hc:0f^csa`HC;                                      / collateral held, after any haircut stress
   c:.ad.sb[$[hc>0;.ad.ml[rc;1-hc];rc];.ad.rl .ad.sb[.ad.ng vl;hm]];
   w:.ad.sb[v;c]; (.ad.rl w;w)}                                                  / (exposure; value net of collateral)
+/ D(0,t_k) on every path: today's curve times the simulated discount factor
 .xva.disc:{[th;k] .ad.ml[.ad.ex .ad.ix[.xva.lp[.ad.ix[th;0 1 2 3];.xva.GRID k];0];.xva.DI .xva.JG k]}
 .xva.cva:{[th;ns] csa:.xva.CSA ns; q:.ad.ex .ad.ng .ad.mm[.xva.HM;.ad.ix[th;.xva.HIX ns]];
   dpd:.ad.sb[.ad.ix[q;til .xva.K];.ad.ix[q;1+til .xva.K]];
@@ -103,6 +112,7 @@ system"l ad.q"; system"l var.q";
 .xva.cvap:{[p;h] q:.xva.Q h; (1-.xva.REC)*sum p[`EEs]*(-1_q)-1_q}
 .xva.dvap:{[p;hb] q:.xva.Q hb; neg (1-.xva.REC)*sum p[`ENEs]*(-1_q)-1_q}
 .xva.fvap:{[p;h;hb] s:1_(.xva.Q h)*.xva.Q hb; .xva.SF*.xva.TAU*(sum p[`EEs]*s;sum p[`ENEs]*s)}   / (FCA; FBA)
+/ the netting set's value on every simulated date, read off the tape as plain floats
 .xva.nsvals:{[th;ns] .ad.reset[]; t:.ad.leaf th; {[t;ns;j] .ad.V .xva.nsv[t;ns;j;.xva.GRID .xva.GRID binr .xva.U[j]-1e-9]}[t;ns] each til count .xva.U}
 
 / ======================= wrong-way risk: hazard = exp(a_k + b V/1e7) (Hull and White, 2012) =======================
@@ -127,24 +137,30 @@ system"l ad.q"; system"l var.q";
 .xva.RWS:.xva.NS!.75 .3 1f;                                                    / CRE20: BBB corporate, A bank, BB corporate
 .xva.CASHVM:.xva.NS!010b;                                                      / variation margin in eligible cash?
 .xva.COC:.1; .xva.LEVMIN:.03;                                                  / hurdle rate on capital, minimum leverage ratio
+/ today's value of one trade, in closed form off the curve: the replacement cost SA-CCR starts from
 .xva.pv0:{[tr] T:tr`T; $[`fxf=tr`typ;tr[`side]*tr[`nt]*(.xva.S0*exp neg .xva.RF*T)-tr[`k]*exp first .xva.lnP0[.xva.ZR;T];
   [Ti:.xva.TAU*1+til `long$T%.xva.TAU; P:exp .xva.lnP0[.xva.ZR;Ti]; tr[`side]*tr[`nt]*(1-last P)-tr[`k]*.xva.TAU*sum P]]}
 .xva.nsv0:{[c] sum .xva.pv0 each .xva.TR where .xva.TR[`ns]=c}               / today's value of a netting set
 .xva.coll:{[v;csa] hm:csa[`H]+csa`M; (0f|v-hm)-0f|neg[v]-hm}
+/ SA-CCR add-on (CRE52): supervisory duration times notional per hedging set, scaled by the maturity factor mf
 .xva.addon:{[c;mf] t:.xva.TR where .xva.TR[`ns]=c; s:t where `swp=t`typ; f:t where `fxf=t`typ;
   d:s[`side]*mf*s[`nt]*(1-exp -.05*s`T)%.05; D:@[3#0f;(1<=s`T)+5<s`T;+;d];   / supervisory duration, maturity buckets
   en:sqrt sum (D*D),(1.4*D[0]*D 1;1.4*D[1]*D 2;.6*D[0]*D 2);                   / effective notional, USD hedging set
   (.005*en)+.04*abs sum f[`side]*f[`nt]*.xva.S0*mf}                            / IR 0.5%, FX 4%
+/ SA-CCR EAD = 1.4 (RC + multiplier x add-on); margined netting sets use the margin period in days
 .xva.saccr:{[c;days] v:.xva.nsv0 c; csa:.xva.CSA c; au:.xva.addon[c;1f]; mu:1f&.05+.95*exp v%2*.95*au; eu:1.4*(0f|v)+mu*au;
   if[not count csa; :`V`C`RC`addon`mult`EAD`EADu!(v;0f;0f|v;au;mu;eu;eu)];
   if[null days; days:.xva.mpreg .xva.MPA c]; cl:.xva.coll[v;csa]; am:.xva.addon[c;1.5*sqrt days%250];
   rc:max(v-cl;csa[`H]+csa`M;0f); m:1f&.05+.95*exp (v-cl)%2*.95*am;
   `V`C`RC`addon`mult`EAD`EADu!(v;cl;rc;am;m;eu&1.4*rc+m*am;eu)}                 / margined EAD capped at unmargined
+/ leverage exposure (LEV30): like SA-CCR, but only cash variation margin may reduce replacement cost
 .xva.lev:{[c] v:.xva.nsv0 c; csa:.xva.CSA c; cl:$[(count csa)&.xva.CASHVM c;.xva.coll[v;csa];0f];
   1.4*(0f|v-0f|cl)+.xva.addon[c;1f]}                                           / multiplier 1; only cash VM offsets RC
+/ NSFR required stable funding: 100% of net derivative assets, plus 5% of gross derivative liabilities
 .xva.nsfr:{w:.xva.nsv0 each .xva.NS; vm:{[c;v] $[(count .xva.CSA c)&.xva.CASHVM c;.xva.coll[v;.xva.CSA c];0f]}'[.xva.NS;w];
   nd:w-vm; a:sum 0f|nd; l:sum 0f|neg nd; g:sum 0f|neg w;
   `assets`liab`gross`RSF`sa!(a;l;g;(0f|a-l)+.05*g;.xva.NS!(0f|nd)+.05*0f|neg w)}   / 100% of net assets, 5% of gross liabilities
+/ one row per counterparty: EAD, RWA, leverage exposure, NSFR share and their yearly cost
 .xva.resources:{[th] nf:.xva.nsfr[]; s:.xva.saccr[;0N] each .xva.NS;
   t:([] ns:.xva.NS; ead:s`EAD; imm:{[th;c] .xva.prof[th;c;.xva.CSA c]`EAD}[th] each .xva.NS; lev:.xva.lev each .xva.NS; rsf:nf[`sa] .xva.NS);
   update cap:.xva.COC*.08*rwa, levc:.xva.COC*.xva.LEVMIN*lev, fund:.xva.SF*rsf from update rwa:(.xva.RWS ns)*ead from t}   / costs per year
@@ -154,14 +170,18 @@ system"l ad.q"; system"l var.q";
 .xva.SFT:([] id:`RP1`SL1; agr:`GMRA`GMSLA; kind:`repo`sec; lent:5e7 2e7; coll:5.1e7 2.1e7; vol:.04 .25; hsup:.02 .2);
 .xva.SFTD:5; .xva.SFTH:.03; .xva.SFTRW:1f;
 .xva.ZS:.xva.N cut .var.z[23;2*.xva.N];                                          / collateral moves, on their own seed
+/ the 5-day gross return of the collateral or the stock lent, lognormal at its own vol
 .xva.sftg:{[t;z] v:t[`vol]*sqrt .xva.SFTD%250; exp (v*z)-.5*v*v}
 .xva.sftV:{[t;z;sh] g:.xva.sftg[t;z]*1+sh; $[`repo=t`kind;t[`lent]-t[`coll]*g;(t[`lent]*g)-t`coll]}   / signed, before netting
+/ EE and 99% PFE for each SFT, and for DOVER with and without netting across the two agreements
 .xva.sfts:{[sh] V:{[t;z;s] .xva.sftV[t;z;s]}'[.xva.SFT;.xva.ZS;sh]; E:0f|V; m:-1+.var.m[.01;.xva.N];
   x:{[m;e] `EE`PFE`hit!(avg e;asc[e] m;avg e>0)}[m] each E; tot:sum E; net:0f|sum V;   / x: a table, one row per trade
   (.xva.SFT[`id],`DOVER)!(x 0;x 1;`EE`PFE`netEE`netPFE!(avg tot;asc[tot] m;avg net;asc[net] m))}
+/ is the margin enough? The buffer against the 99% move over the margin period: a ratio above 1 suffices
 .xva.suff:{[i] t:.xva.SFT i; g:asc .xva.sftg[t;.xva.ZS i]; m:-1+.var.m[.01;.xva.N];
   mv:$[`repo=t`kind;1-g .xva.N-1+m;-1+g m]; buf:$[`sec=t`kind;-1+t[`coll]%t`lent;1-t[`lent]%t`coll];
   `buffer`move99`ratio!(buf;mv;buf%mv)}                                         / haircut against the 99% 5-day adverse move
+/ CRE22 comprehensive approach: exposure after supervisory haircuts, scaled from 10 days to the margin period
 .xva.cre22:{[t] sc:sqrt .xva.SFTD%10; $[`repo=t`kind;0f|t[`lent]-t[`coll]*1-t[`hsup]*sc;0f|(t[`lent]*1+t[`hsup]*sc)-t`coll]}
 .xva.sftcva:{[ee] (1-.xva.REC)*ee*1-exp neg .xva.SFTH}                          / one year, rolled, EE flat
 
@@ -174,13 +194,17 @@ system"l ad.q"; system"l var.q";
 
 / ======================= SA-CVA: MAR50, delta only, no hedges =======================
 .xva.IRW:.0111 .0093 .0074 .0074; .xva.FXW:.11;                               / 1y 2y 5y 10y; FX
+/ SA-CVA (MAR50): tenor correlations for the four IR buckets, then credit-spread buckets and risk weights
 .xva.IRC:(1 .91 .72 .55;.91 1 .87 .72;.72 .87 1 .91;.55 .72 .91 1f);
 .xva.CSB:([ns:`ACME`BOREAL`CORVO] bucket:3 2 7; cq:`IG`IG`HY; rw:.03 .05 .12);
 .xva.gam:{[a;b] $[a=b;0f;(2 3)~(min a,b;max a,b);.05;0f]}                    / cross-bucket: 2-3 5%, 2-7 and 3-7 0%
+/ dh/ds: how each hazard moves with each CDS spread, by bumping the strip
 .xva.jac:{[zp;sp] flip {[zp;sp;j] e:1e-6*j=til 3; (.xva.strip[zp;sp+e]-.xva.strip[zp;sp-e])%2e-6}[zp;sp] each til 3}  / dh/ds
 .xva.cs01b:{[th;ns;j] sp:.xva.CDS ns; e:1e-4*j=til 3;                         / CS01 the slow way: bump a spread, re-strip, reprice
   f:{[th;ns;sp] .ad.val[.xva.f1 ns;@[th;.xva.HIX ns;:;.xva.strip[.xva.ZR;sp]]]}[th;ns]; .5*(f sp+e)-f sp-e}
+/ CVA sensitivity to each counterparty's three CDS spreads: the chain rule, J transposed times dCVA/dh
 .xva.cs:{[g;J] {[g;J;c] (flip J c) mmu g .xva.HIX c}[g;J] each .xva.NS}        / CVA per unit spread, by tenor
+/ SA-CVA delta capital: weighted sensitivities, aggregated within and across buckets with MAR50 correlations
 .xva.sacva:{[g;J] ws:.xva.IRW*4#g; kir:sqrt ws mmu .xva.IRC mmu ws; kfx:abs .xva.FXW*g[4]*.xva.S0;
   w:(exec rw from .xva.CSB)*.xva.cs[g;J]; C:.9+.1*{x=/:x} til 3;               / tenor correlation 90%
   kb:{[C;w] sqrt w mmu C mmu w}[C] each w; sb:(neg kb)|kb&sum each w;
@@ -195,27 +219,34 @@ system"l ad.q"; system"l var.q";
 .xva.HMAP:.xva.NS!.var.iss;                                                    / ACME rides AXL, BOREAL BRN, CORVO CVO
 .xva.hsp:{[d] .xva.CDS,.xva.NS!{[d;c] 1e-4|.xva.CDS[c]+1e-4*.xva.IW[.xva.HMAP c;d]}[d] each .xva.NS}   / bp moves, all tenors
 .xva.hth:{[d] .xva.theta[.xva.ZR+1e-4*.xva.HW[`ir;d];.xva.S0*1+.xva.HW[`fx;d];.xva.hsp d]}   / day d's move on today's theta
+/ Gamma: central differences of the tape's gradient, one bump per input, then symmetrised
 .xva.hess:{[th] h:1e-4; G:{[th;h;j] e:h*j=til count th; ((last .ad.lg[.xva.f;th+e])-last .ad.lg[.xva.f;th-e])%2*h}[th;h] each til count th;
   .5*G+flip G}                                                                 / gamma: the tape's gradient, bumped
+/ the CVA desk's strips: full revaluation, delta, delta-gamma, and delta split by rates, FX and credit
 .xva.cvastr:{[th] L:.ad.lg[.xva.f;th]; g:L 1; Hs:.xva.hess th; D:(.xva.hth each til .var.S)-\:th;
   fr:neg (.ad.val[.xva.f] each th+/:D)-L 0; dl:neg D mmu g; dg:dl-.5*{[Hs;d] d mmu Hs mmu d}[Hs] each D;   / P&L = minus the change in CVA
   `fr`dl`dg`ir`fx`cr!(fr;dl;dg;neg D[;til 4] mmu 4#g;neg g[4]*D[;4];neg D[;5+til 9] mmu 5_g)}
+/ VaR 99%, ES 97.5% and the VaR day for each strip, by the VaR paper's own quantile functions
 .xva.cvavar:{[S] ([] model:key S; VaR:.var.var[.99] each value S; ES:.var.es[.975] each value S; at:.var.at[.99] each value S)}
+/ the CVA strip as a row of the VaR paper's position table, ready for .var.roll
 .xva.cvatab:{[S] ([] pos:enlist`CVA; entity:enlist`TOR; desk:enlist`xva; model:enlist`fr; axis:enlist .xva.HW`ax; strip:enlist S`fr)}
 .xva.reseed:{[s;f] .xva.load s; r:@[f;::;{.xva.load 17; 'x}]; .xva.load 17; r}  / another run, then back to seed 17
 
 / ======================= desk oversight =======================
 .xva.explain:{[th;g;th1] d:th1-th; r:g[til 4] mmu d til 4; x:g[4]*d 4; c:(5_g) mmu 5_d;
   f:.ad.val[.xva.f;th1]-.ad.val[.xva.f;th]; `rates`fx`credit`full`unexplained!(r;x;c;f;f-r+x+c)}
+/ CDS hedge sized to the CS01, and its residual against CVA under spread shifts
 .xva.hedge:{[th;ns;g;J;sh] cs01:1e-4*sum (.xva.cs[g;J]) .xva.NS?ns; h:th .xva.HIX ns;
   n:cs01%1e-4*.xva.rpv01[.xva.ZR;h;5f]; v0:.ad.val[.xva.f1 ns;th];
   rows:{[th;ns;n;v0;x] sp:.xva.CDS[ns]+x; h2:.xva.strip[.xva.ZR;sp]; t2:@[th;.xva.HIX ns;:;h2];
     dc:.ad.val[.xva.f1 ns;t2]-v0; hv:n*.xva.cdsv[.xva.ZR;h2;.xva.CDS[ns] 2;5f]; (x;dc;hv;dc-hv)}[th;ns;n;v0] each sh;
   (n;flip `shift`dCVA`hedge`net!flip rows)}
+/ one stress scenario: shift rates by dz, scale spot by fx and spreads by m, and revalue the book on the same paths
 .xva.sc:{[dz;fx;m] .ad.val[.xva.f;.xva.theta[.xva.ZR+dz;.xva.S0*fx;m*.xva.CDS]]}
 .xva.stress:{([] scenario:("rates +100bp";"rates -100bp";"EUR -15%";"EUR +15%";"spreads x2";"combined");
   cva:(.xva.sc[.01;1;1];.xva.sc[-.01;1;1];.xva.sc[0;.85;1];.xva.sc[0;1.15;1];.xva.sc[0;1;2];.xva.sc[-.01;.85;2]))}
 .xva.LIM:([ns:.xva.NS] pfe:5e6 5e6 2e6; cs01:200 300 100f);
+/ peak PFE and CS01 per counterparty, against their limits
 .xva.limits:{[th;g;J] pk:{[th;c] max .xva.prof[th;c;.xva.CSA c]`PFE}[th] each .xva.NS; cs:1e-4*sum each .xva.cs[g;J];
   update pfeBreach:peakPFE>pfeLim, cs01Breach:cs01>cs01Lim from
     ([] ns:.xva.NS; peakPFE:pk; pfeLim:exec pfe from .xva.LIM; cs01:cs; cs01Lim:exec cs01 from .xva.LIM)}
@@ -223,6 +254,7 @@ system"l ad.q"; system"l var.q";
 / ======================= exposure explain: market, then trades, then collateral =======================
 .xva.NEWTR:`id`ns`typ`side`nt`k`T!(`SW6;`BOREAL;`swp;1f;3e7;.0338;3f);         / today's new trade: pay fixed 3y
 .xva.withtr:{[tr;f] old:.xva.TR; .xva.TR,:tr; r:@[f;::;{[o;e] .xva.TR:o; 'e}[old]]; .xva.TR:old; r}
+/ exposure explain: yesterday, then the market, then the new trade, then the new collateral terms
 .xva.pfex:{[th;th1;ns;tr;csa1] m:{(x`EEPE;max x`PFE)};
   a:m .xva.prof[th;ns;.xva.CSA ns]; b:m .xva.prof[th1;ns;.xva.CSA ns];
   c:.xva.withtr[tr;{[th1;ns;m;x] m .xva.prof[th1;ns;.xva.CSA ns]}[th1;ns;m]];
@@ -231,11 +263,15 @@ system"l ad.q"; system"l var.q";
 
 / ======================= pricing a new deal =======================
 .xva.without:{[tid;f] old:.xva.TR; .xva.TR:select from .xva.TR where not id=tid; r:@[f;::;{[o;e] .xva.TR:o; 'e}[old]]; .xva.TR:old; r}
+/ Euler shares: the gradient of CVA in the trade multipliers, each multiplier at 1
 .xva.euler:{[th] .xva.WON:1b; r:@[.ad.lg[.xva.f];th,(count .xva.TR)#1f;{.xva.WON:0b; 'x}]; .xva.WON:0b; (r 0;14_r 1)}   / w dCVA/dw at w = 1
+/ the risk-free annuity of a swap of maturity T, to turn a cost into a running spread
 .xva.annuity:{[T] Ti:.xva.TAU*1+til `long$T%.xva.TAU; .xva.TAU*sum exp .xva.lnP0[.xva.ZR;Ti]}
 .xva.kfac:{[T] Ti:.xva.TAU*1+til `long$T%.xva.TAU; .xva.TAU*sum exp[.xva.lnP0[.xva.ZR;Ti]]*(.xva.TAU+T-Ti)%T}   / capital amortising to zero
+/ one netting set's CVA, FVA and capital, the three things a new trade changes
 .xva.xvans:{[th;ns] p:.xva.prof[th;ns;.xva.CSA ns]; f:.xva.fvap[p;th .xva.HIX ns;.xva.strip[.xva.ZR;.xva.CDS`BANK]];
   `cva`fva`cap!(.xva.cvap[p;th .xva.HIX ns];sum f;.08*(.xva.RWS ns)*.xva.saccr[ns;0N]`EAD)}
+/ the all-in quote: the change in CVA, FVA and KVA from adding a trade, in bp a year
 .xva.quote:{[th;tr] a:.xva.xvans[th;tr`ns]; b:.xva.withtr[tr;{[th;ns;x] .xva.xvans[th;ns]}[th;tr`ns]]; d:b-a;
   kva:.xva.COC*d[`cap]*.xva.kfac tr`T; tot:d[`cva]+d[`fva]+kva;
   `cva`fva`dcap`kva`total`bp!(d`cva;d`fva;d`cap;kva;tot;1e4*tot%tr[`nt]*.xva.annuity tr`T)}
@@ -244,6 +280,7 @@ system"l ad.q"; system"l var.q";
 / A trade passes a limit if it ends inside it, or if it does not make a breach worse: a hedge is never refused.
 .xva.mkt:{[dz;fx;ds] (.xva.ZR+dz;.xva.S0*fx;.xva.CDS+ds)}                     / a market: curve, spot, spreads
 .xva.CRASH:.xva.mkt[-.0075;.95;.015];                                        / the trilogy's shared shock, on this book
+/ CS01 and peak PFE for one counterparty in a given market
 .xva.lim1:{[mk;ns] th:.xva.theta . mk; g:last .ad.lg[.xva.f;th]; J:.xva.NS!.xva.jac[mk 0] each mk[2] .xva.NS;
   `cs01`pfe!(1e-4*sum (.xva.cs[g;J]) .xva.NS?ns;max .xva.prof[th;ns;.xva.CSA ns]`PFE)}
 .xva.cdscs01:{[mk;ns;n] n*1e-4*.xva.rpv01[mk 0;.xva.strip[mk 0;mk[2] ns];5f]}  / bought protection takes CS01 off the book
