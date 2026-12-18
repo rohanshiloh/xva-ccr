@@ -210,6 +210,22 @@ def wwr(th, ns, b):
         o += np.mean(DE[k]*(S - S1)); S = S1
     return (1 - REC)*o
 
+def field(th, ns, b, nb=40):                                                     # the CVA weather field: paths x dates
+    h = th[HIX[ns]]; q = Q(h); V = nsvals(th, ns)[JG]
+    tp = Tape(); t = tp.leaf(th)
+    DE = np.array([tp.v(disc(tp, t, k))*tp.v(expo(tp, t, ns, k, CSA[ns])[0]) for k in range(K)])
+    S = np.ones(N); W = np.zeros((K, N))
+    for k in range(K):
+        lo, hi = -30., 5.
+        for _ in range(80):
+            a = (lo + hi)/2; m = np.mean(S*np.exp(-np.exp(a + b*V[k]/1e7)*TAU))
+            if m > q[k+1]: lo = a
+            else: hi = a
+        a = (lo + hi)/2; S1 = S*np.exp(-np.exp(a + b*V[k]/1e7)*TAU); W[k] = (1 - REC)*(S - S1); S = S1
+    o = np.argsort(V.mean(axis=0), kind='stable'); g = np.array_split(o, nb)       # paths ranked by mean value, in bins
+    bm = lambda A: np.array([[A[k, i].mean() for i in g] for k in range(K)])
+    return dict(DE=bm(DE), W=bm(W), C=bm(DE*W), cva=float(np.mean(np.sum(DE*W, axis=0))), n=[len(i) for i in g])
+
 # ======================= SA-CVA: MAR50, delta only, no hedges =======================
 IRW = np.array([.0111, .0093, .0074, .0074]); IRC = np.array([[1, .91, .72, .55], [.91, 1, .87, .72], [.72, .87, 1, .91], [.55, .72, .91, 1]])
 FXW = .11
@@ -438,6 +454,13 @@ if __name__ == '__main__':
     # wrong-way risk
     BS = [-2, -1, -.5, 0, .5, 1, 2]; R['wwr'] = {c: [wwr(th, c, b) for b in BS] for c in NS}; R['wwrb'] = BS
     for c in NS: print('wwr', c, [round(x) for x in R['wwr'][c]])
+    R['field'] = {c: {str(b): field(th, c, b) for b in (0, 1, 2)} for c in ('ACME', 'CORVO')}
+    for c in R['field']:
+        for b, F_ in R['field'][c].items():
+            assert abs(F_['cva'] - R['wwr'][c][BS.index(float(b) if b != '0' else 0)]) < 1e-6*R['wwr'][c][3], (c, b)
+            assert abs(sum(n*x for n, x in zip(F_['n'], F_['C'].sum(axis=0)))/N - F_['cva']) < 1e-6*F_['cva']
+            F_['DE'], F_['W'], F_['C'] = F_['DE'].tolist(), F_['W'].tolist(), F_['C'].tolist()
+    print('field', {c: {b: round(v['cva']) for b, v in R['field'][c].items()} for c in R['field']})
     # explain: a day's market move, first order from the gradient against full revaluation
     dz = np.full(4, .0008); dS = -.015*S0; dsp = dict(ACME=.0015, BOREAL=.0005, CORVO=.0040)
     sp1 = {c: [s + dsp.get(c, 0) for s in CDS[c]] for c in CDS}; th1 = theta(ZR + dz, S0 + dS, sp1); d = th1 - th
