@@ -240,6 +240,20 @@ system"l ad.q"; system"l var.q";
   kva:.xva.COC*d[`cap]*.xva.kfac tr`T; tot:d[`cva]+d[`fva]+kva;
   `cva`fva`dcap`kva`total`bp!(d`cva;d`fva;d`cap;kva;tot;1e4*tot%tr[`nt]*.xva.annuity tr`T)}
 
+/ ======================= the gate: a new trade against the limits, by how it moves them =======================
+/ A trade passes a limit if it ends inside it, or if it does not make a breach worse: a hedge is never refused.
+.xva.mkt:{[dz;fx;ds] (.xva.ZR+dz;.xva.S0*fx;.xva.CDS+ds)}                     / a market: curve, spot, spreads
+.xva.CRASH:.xva.mkt[-.0075;.95;.015];                                        / the trilogy's shared shock, on this book
+.xva.lim1:{[mk;ns] th:.xva.theta . mk; g:last .ad.lg[.xva.f;th]; J:.xva.NS!.xva.jac[mk 0] each mk[2] .xva.NS;
+  `cs01`pfe!(1e-4*sum (.xva.cs[g;J]) .xva.NS?ns;max .xva.prof[th;ns;.xva.CSA ns]`PFE)}
+.xva.cdscs01:{[mk;ns;n] n*1e-4*.xva.rpv01[mk 0;.xva.strip[mk 0;mk[2] ns];5f]}  / bought protection takes CS01 off the book
+.xva.gate:{[mk;tr] ns:tr`ns; a:.xva.lim1[mk;ns]; l:(0!.xva.LIM) .xva.NS?ns;
+  b:$[`cds=tr`typ;a-`cs01`pfe!(.xva.cdscs01[mk;ns;tr`nt];0f);.xva.withtr[tr;{[mk;ns;x] .xva.lim1[mk;ns]}[mk;ns]]];
+  r:([] metric:`cs01`pfe; before:a`cs01`pfe; after:b`cs01`pfe; limit:l`cs01`pfe);
+  r:update ok:(after<=limit)|after<=before from r; `accept`checks!(all r`ok;r)}
+.xva.GREC:`id`ns`typ`side`nt`k`T!(`SW8;`BOREAL;`swp;-1f;3e7;.0338;3f);         / receive fixed 3y: adds to BOREAL
+.xva.GCDS:`id`ns`typ`side`nt`k`T!(`CD1;`BOREAL;`cds;1f;2.5e5;0n;5f);           / buy 5y protection on BOREAL
+
 / ======================= controls on the cube: each returns the rows that are wrong =======================
 .xops.shape:{[C] raze {[ns;V] ns,/:where {(.xva.N<>count x)|any not x within -1e300 1e300} each V}'[key C;value C]}   / length, null or inf
 .xops.ref:{t:.xva.TR; (exec id from t where not ns in key .xva.CSA),(exec id from t where not ns in key .xva.CDS),

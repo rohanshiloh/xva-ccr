@@ -405,6 +405,27 @@ def reseed(seed, f):                                                            
     try: return f()
     finally: X, I, W, DI, FXF = old
 
+# ======================= the gate: a new trade against the limits, by how it moves them =======================
+LIM = dict(ACME=(200., 5e6), BOREAL=(300., 5e6), CORVO=(100., 2e6))             # CS01 $/bp, peak PFE
+def mkt(dz, fx, ds): return (ZR + dz, S0*fx, {c: [s + ds for s in CDS[c]] for c in CDS})
+CRASH = mkt(-.0075, .95, .015)                                                   # the trilogy's shared shock, on this book
+def lim1(mk, ns):
+    th = theta(*mk); g = cvagrad(th)[1]; J = {}
+    for c in NS:
+        Jc = np.zeros((3, 3))
+        for j in range(3):
+            e = 1e-6*(np.arange(3) == j); Jc[:, j] = (strip(mk[0], np.array(mk[2][c]) + e) - strip(mk[0], np.array(mk[2][c]) - e))/2e-6
+        J[c] = Jc
+    return dict(cs01=1e-4*float(sum(J[ns].T @ g[HIX[ns]])), pfe=float(max(profiles(th, ns, CSA[ns])['PFE'])))
+def cdscs01(mk, ns, n): return n*1e-4*rpv01(mk[0], strip(mk[0], mk[2][ns]), 5.)
+def gate(mk, tr):
+    ns = tr['ns']; a = lim1(mk, ns)
+    b = dict(cs01=a['cs01'] - cdscs01(mk, ns, tr['nt']), pfe=a['pfe']) if tr['typ'] == 'cds' else withtr(tr, lambda: lim1(mk, ns))
+    rows = [dict(metric=m, before=a[m], after=b[m], limit=LIM[ns][i], ok=bool(b[m] <= LIM[ns][i] or b[m] <= a[m])) for i, m in enumerate(('cs01', 'pfe'))]
+    return dict(accept=all(r['ok'] for r in rows), rows=rows)
+GREC = dict(id='SW8', ns='BOREAL', typ='swp', side=-1, nt=3e7, k=.0338, T=3.)   # receive fixed 3y: adds to BOREAL
+GCDS = dict(id='CD1', ns='BOREAL', typ='cds', side=1, nt=2.5e5, k=float('nan'), T=5.)   # buy 5y protection
+
 if __name__ == '__main__':
     R = {}; th = theta()
     # the martingale checks: the simulation prices today's curve and today's FX forward
@@ -533,6 +554,8 @@ if __name__ == '__main__':
     print('cvavar', {k: {a: round(b) for a, b in v.items()} for k, v in R['cvavar'].items()}, 'err', R['cvaerr'])
     R['seeds'] = {sd: reseed(sd, lambda: cvaval(th)) for sd in range(17, 27)}; sv = np.array(list(R['seeds'].values()))
     R['seedsd'] = float(sv.std(ddof=1)); print('seeds', {k: round(v) for k, v in R['seeds'].items()}, 'sd', round(R['seedsd']), 'day-on-day noise', round(math.sqrt(2)*R['seedsd']))
+    R['gate'] = {k: gate(CRASH, t) for k, t in (('rec', GREC), ('pay', NEWTR), ('cds', GCDS))}
+    for k, v in R['gate'].items(): print('gate', k, v['accept'], [(r['metric'], round(r['before'], 1), round(r['after'], 1), r['limit'], r['ok']) for r in v['rows']])
     # settlement
     R['settle'] = {t['id']: dict(ns=t['ns'], **settle(t)) for t in TR if t['typ'] == 'fxf'}; print('settle', R['settle'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k

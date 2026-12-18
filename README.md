@@ -13,7 +13,7 @@ Part II of **The Risk Trilogy: Day, Life & Order in q/KDB+**: I. Day, [*Market R
 - all fourteen CVA sensitivities from one backward pass of the autodiff tape, then SA-CVA capital (MAR50)
 - securities financing: a repo (GMRA) and a securities loan (GMSLA) with a hedge fund, margin sufficiency against the 99% move over a 5-day margin period, CRE22 exposure, and a joint collateral-and-stock stress
 - settlement risk: each FX forward's receivable on delivery day, with and without payment-versus-payment
-- pricing a new deal: incremental CVA, FVA and KVA as an all-in running spread, and Euler allocation of CVA to trades from one backward pass
+- pricing a new deal: incremental CVA, FVA and KVA as an all-in running spread, Euler allocation of CVA to trades from one backward pass, and a gate that checks a deal against the CS01 and PFE limits and never refuses a hedge
 - desk oversight: CVA and exposure explains (market, trades, collateral), a CDS hedge, stress tests with trades and collateral shocked together, and limits
 - CVA VaR: the xVA desk's own VaR, with CVA fully revalued under each day of the VaR paper's window on fixed paths, against delta and delta-gamma; its strip carries the window's label, `hist.1d.1-500`, and rolls up with the other desks
 - operations: controls on the cube for shape, reference data, reconciliation, discounting drift and staleness, each with a planted fault
@@ -26,7 +26,7 @@ Read the paper: [rohanshiloh.github.io/xva-ccr/xVA.html](https://rohanshiloh.git
 |---|---|
 | `xVA.html` | The paper, with interactive figures, the source and the labs |
 | `xva.q` | The library: simulation, book, credit, exposure, CVA on the tape, wrong-way risk, SA-CVA, oversight |
-| `dump.q` | 83 tests, each PASS or FAIL |
+| `dump.q` | 87 tests, each PASS or FAIL |
 | `mirror.py` | `xva.q` in NumPy, with the tape in Python; every number in the paper comes from it |
 | `xva_check.py` | q against NumPy, QuantLib and the mirror, through PyKX |
 
@@ -48,7 +48,7 @@ cd ~/Code/xva-ccr && python3 xva_check.py
 
 ## Status
 
-`q dump.q` passes all 83 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
+`q dump.q` passes all 87 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
 
 ## Related
 

@@ -78,6 +78,10 @@ CV:.xva.cvastr th;                                                          / CV
 .t.run["settlement: BOREAL's dollars are fixed";{s:.xva.settle first select from .xva.TR where id=`FX2; abs 44.8e6-s`PFE};1e-6];
 .t.run["settlement: PvP leaves only the MTM";{r:{.xva.settle x} each select from .xva.TR where typ=`fxf; $[all r[`pvpEE]<.1*r`EE;0f;1f]};0];
 .t.run["settlement: an off-grid maturity is refused";{r:@[.xva.settle;@[first select from .xva.TR where id=`FX1;`T;:;1.1];{x}]; $[r~"off grid";0f;1f]};0];
+.t.run["gate: crash puts BOREAL's CS01 over";{abs 474.08974566648465-first exec before from (.xva.gate[.xva.CRASH;.xva.GREC])`checks where metric=`cs01};1e-6];
+.t.run["gate: a receiver that adds to it is refused";{r:.xva.gate[.xva.CRASH;.xva.GREC]; $[r`accept;1f;abs 497.6961799554397-first exec after from r[`checks] where metric=`cs01]};1e-6];
+.t.run["gate: a payer that cuts it passes";{r:.xva.gate[.xva.CRASH;.xva.NEWTR]; $[r`accept;0f;1f]};0];
+.t.run["gate: a CDS hedge passes, still over";{r:.xva.gate[.xva.CRASH;.xva.GCDS]; c:first select from r[`checks] where metric=`cs01; $[r[`accept]&c[`after]>c`limit;abs 368.0715412093824-c`after;1f]};1e-6];
 .t.run["limits: ACME breaches both, nobody else";{l:.xva.limits[th;L 1;J]; $[(100b~l`pfeBreach)&100b~l`cs01Breach;0f;1f]};0];
 .t.run["run ID: the cube is `mc.s17.hw05";{$[`mc.s17.hw05~first exec axis from .xva.cube[th;`ACME];0f;1f]};0];
 .t.run["the VaR roll refuses two Monte Carlo seeds";{X:1#.xva.cube[th;`ACME]; r:@[.var.roll[;enlist`ns];X,update axis:`mc.s19.hw05 from X;{x}]; $[r~"axis";0f;1f]};0];
