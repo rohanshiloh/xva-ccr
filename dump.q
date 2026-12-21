@@ -9,6 +9,8 @@ Pa:.xva.prof[th;`ACME;()]; Pb:.xva.prof[th;`BOREAL;.xva.CSA`BOREAL];
 Pc:.xva.prof[th;`CORVO;.xva.CSA`CORVO]; Pu:.xva.prof[th;`CORVO;()];
 J:.xva.NS!.xva.jac[.xva.ZR] each .xva.CDS .xva.NS; SA:.xva.sacva[L 1;J];
 th1:.xva.theta[.xva.ZR+.0008;.xva.S0*.985;.xva.CDS+`ACME`BOREAL`CORVO!.0015 .0005 .004];
+IMB:.xva.imcube[th;`BOREAL]; IMC:.xva.imcube[th;`CORVO];                    / initial margin on every path
+
 CV:.xva.cvastr th;                                                          / CVA VaR: 500 days, each a full revaluation
 .t.run["hazards: ACME stripped from its CDS";{max abs th[5 6 7]-0.013311160370698693 0.020981608806512717 0.031880631753360686};1e-12];
 .t.run["CDS: every par spread reprices";{max raze {[c] {[c;j] abs .xva.cdsv[.xva.ZR;.xva.strip[.xva.ZR;.xva.CDS c];.xva.CDS[c] j;.xva.SEG j+1]}[c] each til 3} each key .xva.CDS};1e-12];
@@ -66,6 +68,14 @@ CV:.xva.cvastr th;                                                          / CV
 .t.run["incremental: CVA without SW1";{abs 16758.79050215686-.ad.val[.xva.f1`ACME;th]-.xva.without[`SW1;{.ad.val[.xva.f1`ACME;th]}]};1e-6];
 .t.run["quote: the payer is a rebate to BOREAL, bp";{abs -0.5149257990062768-.xva.quote[th;.xva.NEWTR]`bp};1e-7];
 .t.run["quote: and a charge to ACME, bp";{abs 0.8969213915864265-.xva.quote[th;@[.xva.NEWTR;`id`ns;:;`SW7`ACME]]`bp};1e-7];
+.t.run["IM: CORVO's IM at 1y, first five paths";{max abs (5#IMC 3)-3138756.2789711375 2957291.791433946 3193074.065741369 3473291.1792021184 3235941.7337949607};1e-4];
+.t.run["IM: CORVO's CVA falls to 773";{abs 772.9634180459775-.xva.cvacsa[th;`CORVO;.xva.withim[`CORVO;IMC]]};1e-6];
+.t.run["IM: BOREAL's threshold still leaks";{abs 8958.054412087637-.xva.cvacsa[th;`BOREAL;.xva.withim[`BOREAL;IMB]]};1e-6];
+.t.run["IM: and no threshold closes it";{abs 395.18123641776106-.xva.cvacsa[th;`BOREAL;@[.xva.withim[`BOREAL;IMB];`H;:;0f]]};1e-6];
+.t.run["MVA, CORVO";{abs 45989.80496275043-.xva.mva[IMC;th;`CORVO]};1e-4];
+.t.run["gap: CORVO's IM breached on 0.0075% of dates";{r:.xva.imgap[th;`CORVO;IMC]; $[r[`breach]<.01;abs 7.5e-05-r`breach;1f]};5e-5];
+.t.run["contingent: BOREAL's 99% outflow at 1y";{abs 3146977.8710769406-(.xva.contingent[th;`BOREAL;IMB;3])`p99};1e-3];
+.t.run["CSA: CORVO's collateral-rate PV01";{abs -24.452922958427013-neg 1e-4*.xva.TAU*sum .xva.collbal[th;`CORVO]};1e-6];
 .t.run["SFT: the securities loan's EE";{abs 27907.981568269177-.xva.sfts[0 0f][`SL1;`EE]};1e-6];
 .t.run["SFT: DOVER's PFE 99%, two agreements";{abs 704924.0251033641-.xva.sfts[0 0f][`DOVER;`PFE]};1e-6];
 .t.run["SFT: GMRA and GMSLA do not net";{r:.xva.sfts[0 0f]`DOVER; $[r[`EE]>r`netEE;0f;1f]};0];

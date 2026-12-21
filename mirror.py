@@ -153,7 +153,9 @@ def expo(tp, th, ns, k, csa):                                                   
     vl = nsv(tp, th, ns, JL[csa['D']][k], GRID[k]); hm = csa['H'] + csa['M']                 # classical model: no cash flows in the MPoR
     rc = tp.rl(tp.sb(vl, hm)); hc = csa.get('HC', 0.)                              # collateral held, after any haircut stress
     c = tp.sb(tp.ml(rc, 1 - hc) if hc else rc, tp.rl(tp.sb(tp.ng(vl), hm)))
-    w = tp.sb(v, c); return tp.rl(w), w
+    w = tp.sb(v, c)
+    if 'IMV' in csa: w = tp.sb(w, csa['IMV'][k])                                 # initial margin held, called at t - MPoR
+    return tp.rl(w), w
 def disc(tp, th, k): return tp.ml(tp.ex(tp.ix(lnp0(tp, tp.ix(th, [0, 1, 2, 3]), [GRID[k]]), 0)), DI[JG[k]])  # D(0,t_k) per path
 def cva(tp, th, ns, hix, csa):
     q = tp.ex(tp.ng(tp.mm(HM, tp.ix(th, hix)))); dpd = tp.sb(tp.ix(q, list(range(K))), tp.ix(q, list(range(1, K+1))))
@@ -225,6 +227,42 @@ def field(th, ns, b, nb=40):                                                    
     o = np.argsort(V.mean(axis=0), kind='stable'); g = np.array_split(o, nb)       # paths ranked by mean value, in bins
     bm = lambda A: np.array([[A[k, i].mean() for i in g] for k in range(K)])
     return dict(DE=bm(DE), W=bm(W), C=bm(DE*W), cva=float(np.mean(np.sum(DE*W, axis=0))), n=[len(i) for i in g])
+
+# ======================= initial margin: SIMM-shaped delta IM on every path =======================
+# Sensitivities of each path's netting-set value to the four zero pillars and to spot, by bumping theta:
+# a pillar bump moves P0(T)/P0(t) and so shifts the time-t curve on every path at once.
+IMRW = np.array([70., 61., 55., 55.]); IMFX = 7.4; IMPSI = .27                   # bp per pillar, per 1% of spot, IR-FX corr: illustrative
+def nsv_at(th, ns, j, t): tp = Tape(); return tp.v(nsv(tp, tp.leaf(th), ns, j, t))
+def imsens(th, ns, j, t, h=1e-4):
+    d = [(nsv_at(th + h*(np.arange(len(th)) == i), ns, j, t) - nsv_at(th - h*(np.arange(len(th)) == i), ns, j, t))/(2*h)*1e-4 for i in range(4)]
+    e = .01*th[4]*(np.arange(len(th)) == 4)
+    return np.array(d), (nsv_at(th + e, ns, j, t) - nsv_at(th - e, ns, j, t))/2          # $ per bp by pillar; $ per 1% of spot
+def im_at(th, ns, j, t):
+    d, fx = imsens(th, ns, j, t); ws = IMRW[:, None]*d
+    ir = np.sqrt(np.maximum(np.einsum('in,ij,jn->n', ws, IRC, ws), 0)); f = np.abs(IMFX*fx)
+    return np.sqrt(ir*ir + f*f + 2*IMPSI*ir*f)
+def imcube(th, ns): D = CSA[ns]['D']; return np.array([im_at(th, ns, JL[D][k], GRID[k]) for k in range(K)])   # IM at t - MPoR
+def cvaval_csa(th, ns, csa):                                                     # one netting set's CVA on the tape, under given CSA terms
+    tp = Tape(); return float(tp.v(cva(tp, tp.leaf(th), ns, HIX[ns], csa)))
+def withim(ns, IMV): c = dict(CSA[ns]); c['IMV'] = IMV; return c
+def mva(IMV, th, ns):                                                            # funding the IM we post: symmetric, so the same amount
+    tp = Tape(); t = tp.leaf(th); D = np.array([tp.v(disc(tp, t, k)) for k in range(K)])
+    s = Q(th[HIX[ns]])[1:]*Q(strip(ZR, CDS['BANK']))[1:]
+    return SF*TAU*np.sum((D*IMV).mean(1)*s)
+def imgap(th, ns, IMV):                                                          # the move over the MPoR against the IM called before it
+    D = CSA[ns]['D']; V = nsvals(th, ns); dv = np.array([V[JG[k]] - lagval(th, ns, k) for k in range(K)])
+    return dict(breach=float((dv > IMV).mean()), gap=float(np.where(dv > IMV, dv - IMV, 0).mean()))
+def lagval(th, ns, k): return nsv_at(th, ns, JL[CSA[ns]['D']][k], GRID[k])
+def contingent(th, ns, IMV, k=3):                                                # bank downgraded: threshold to 0 and IM posted
+    c = CSA[ns]; V = nsvals(th, ns)[JG[k]]
+    now = np.maximum(-V - c['H'] - c['M'], 0); after = np.maximum(-V - c['M'], 0) + IMV[k]
+    o = after - now; m = math.ceil(N*.99 - 1e-9) - 1
+    return dict(mean=float(o.mean()), p99=float(np.sort(o)[m]))
+def collbal(th, ns):                                                             # E[D(0,t) C(t)]: the collateral we hold, discounted
+    tp = Tape(); t = tp.leaf(th); out = []
+    for k in range(K):
+        e, w = expo(tp, t, ns, k, CSA[ns]); v = tp.v(nsv(tp, t, ns, JG[k], GRID[k])); out.append(float((tp.v(disc(tp, t, k))*(v - tp.v(w))).mean()))
+    return np.array(out)
 
 # ======================= SA-CVA: MAR50, delta only, no hedges =======================
 IRW = np.array([.0111, .0093, .0074, .0074]); IRC = np.array([[1, .91, .72, .55], [.91, 1, .87, .72], [.72, .87, 1, .91], [.55, .72, .91, 1]])
@@ -556,6 +594,15 @@ if __name__ == '__main__':
     R['seedsd'] = float(sv.std(ddof=1)); print('seeds', {k: round(v) for k, v in R['seeds'].items()}, 'sd', round(R['seedsd']), 'day-on-day noise', round(math.sqrt(2)*R['seedsd']))
     R['gate'] = {k: gate(CRASH, t) for k, t in (('rec', GREC), ('pay', NEWTR), ('cds', GCDS))}
     for k, v in R['gate'].items(): print('gate', k, v['accept'], [(r['metric'], round(r['before'], 1), round(r['after'], 1), r['limit'], r['ok']) for r in v['rows']])
+    R['im'] = {}
+    for c in ('BOREAL', 'CORVO'):
+        IM = imcube(th, c); p0 = profiles(th, c, CSA[c]); p1 = profiles(th, c, withim(c, IM)); h = th[HIX[c]]
+        R['im'][c] = dict(eim=IM.mean(1).tolist(), ee0=p0['EE'].tolist(), ee1=p1['EE'].tolist(), cva0=cva_p(p0, h), cva1=cva_p(p1, h),
+            cva1t=cvaval_csa(th, c, withim(c, IM)), pfe0=float(p0['PFE'].max()), pfe1=float(p1['PFE'].max()), eepe0=p0['EEPE'], eepe1=p1['EEPE'],
+            mva=mva(IM, th, c), gap=imgap(th, c, IM), cont=contingent(th, c, IM), cb=collbal(th, c).tolist(), im3=IM[3][:5].tolist())
+        R['im'][c]['pv01'] = -1e-4*TAU*sum(R['im'][c]['cb'])
+        z = withim(c, IM); z['H'] = 0.; R['im'][c]['cva1z'] = cvaval_csa(th, c, z)               # UMR terms: no VM threshold
+        print('im', c, {k: (round(v) if isinstance(v, float) else v) for k, v in R['im'][c].items() if k not in ('eim', 'ee0', 'ee1', 'cb', 'im3')})
     # settlement
     R['settle'] = {t['id']: dict(ns=t['ns'], **settle(t)) for t in TR if t['typ'] == 'fxf'}; print('settle', R['settle'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k

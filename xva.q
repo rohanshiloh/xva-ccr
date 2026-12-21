@@ -89,10 +89,12 @@ system"l ad.q"; system"l var.q";
   vl:.xva.nsv[th;ns;.xva.JL[csa`D] k;.xva.GRID k]; hm:csa[`H]+csa`M;
   rc:.ad.rl .ad.sb[vl;hm]; hc:0f^csa`HC;                                      / collateral held, after any haircut stress
   c:.ad.sb[$[hc>0;.ad.ml[rc;1-hc];rc];.ad.rl .ad.sb[.ad.ng vl;hm]];
-  w:.ad.sb[v;c]; (.ad.rl w;w)}                                                  / (exposure; value net of collateral)
+  w:.ad.sb[v;c]; if[`IMV in key csa; w:.ad.sb[w;csa[`IMV] k]];                 / initial margin held, called at t - MPoR
+  (.ad.rl w;w)}                                                  / (exposure; value net of collateral)
 / D(0,t_k) on every path: today's curve times the simulated discount factor
 .xva.disc:{[th;k] .ad.ml[.ad.ex .ad.ix[.xva.lp[.ad.ix[th;0 1 2 3];.xva.GRID k];0];.xva.DI .xva.JG k]}
-.xva.cva:{[th;ns] csa:.xva.CSA ns; q:.ad.ex .ad.ng .ad.mm[.xva.HM;.ad.ix[th;.xva.HIX ns]];
+.xva.cva:{[th;ns] .xva.cvaq[th;ns;.xva.CSA ns]}                              / under the netting set's own CSA
+.xva.cvaq:{[th;ns;csa] q:.ad.ex .ad.ng .ad.mm[.xva.HM;.ad.ix[th;.xva.HIX ns]];
   dpd:.ad.sb[.ad.ix[q;til .xva.K];.ad.ix[q;1+til .xva.K]];
   t:{[th;ns;csa;dpd;k] e:first .xva.expo[th;ns;k;csa];
     ee:.ad.ml[.ad.sm .ad.ml[.xva.disc[th;k];e];1%.xva.N]; .ad.ml[ee;.ad.ix[dpd;k]]}[th;ns;csa;dpd] each til .xva.K;
@@ -191,6 +193,33 @@ system"l ad.q"; system"l var.q";
 .xva.settle:{[tr] T:tr`T; if[1e-9<min abs .xva.GRID-T;'"off grid"]; k:.xva.GRID binr T-1e-9; S:(.xva.S0*exp neg .xva.RF*T)*.xva.FXF[.xva.JG k]%exp first .xva.lnP0[.xva.ZR;T];
   rec:$[0<tr`side;tr[`nt]*S;.xva.N#tr[`nt]*tr`k]; mtm:0f|tr[`side]*tr[`nt]*S-tr`k; m:-1+.var.m[.025;.xva.N];
   `T`EE`PFE`pvpEE`pvpPFE!(T;avg rec;asc[rec] m;avg mtm;asc[mtm] m)}
+
+/ ======================= initial margin: SIMM-shaped delta IM on every path =======================
+/ Sensitivities of each path's netting-set value to the four zero pillars and to spot, by bumping theta:
+/ a pillar bump moves P0(T)/P0(t), and so shifts the time-t curve on every path at once.
+.xva.IMRW:70 61 55 55f; .xva.IMFX:7.4; .xva.IMPSI:.27;                          / bp per pillar, per 1% of spot, IR-FX corr: illustrative
+.xva.nsvat:{[th;ns;j;t] .ad.reset[]; .ad.V .xva.nsv[.ad.leaf th;ns;j;t]}         / a netting set's value on every path, off the tape
+.xva.imsens:{[th;ns;j;t] h:1e-4; e:{[n;i] i=til n}[count th];
+  d:{[th;ns;j;t;h;e;i] 1e-4*(.xva.nsvat[th+h*e i;ns;j;t]-.xva.nsvat[th-h*e i;ns;j;t])%2*h}[th;ns;j;t;h;e] each til 4;
+  (d;.5*.xva.nsvat[th+.01*th[4]*e 4;ns;j;t]-.xva.nsvat[th-.01*th[4]*e 4;ns;j;t])}   / $ per bp by pillar; $ per 1% of spot
+.xva.imat:{[th;ns;j;t] s:.xva.imsens[th;ns;j;t]; ws:.xva.IMRW*s 0;
+  ir:sqrt 0f|sum ws*.xva.IRC mmu ws; f:abs .xva.IMFX*s 1; sqrt (ir*ir)+(f*f)+2*.xva.IMPSI*ir*f}
+.xva.imcube:{[th;ns] D:.xva.CSA[ns]`D; {[th;ns;D;k] .xva.imat[th;ns;.xva.JL[D] k;.xva.GRID k]}[th;ns;D] each til .xva.K}   / IM at t - MPoR
+.xva.withim:{[ns;IM] .xva.CSA[ns],enlist[`IMV]!enlist IM}                        / CSA terms with IM held
+.xva.cvacsa:{[th;ns;csa] .ad.reset[]; .ad.V .xva.cvaq[.ad.leaf th;ns;csa]}       / one netting set's CVA under given CSA terms
+/ MVA: funding the IM we post. SIMM is symmetric in sign, so we post what we hold.
+.xva.mva:{[IM;th;ns] .ad.reset[]; t:.ad.leaf th; D:{[t;k] .ad.V .xva.disc[t;k]}[t] each til .xva.K;
+  s:1_(.xva.Q th .xva.HIX ns)*.xva.Q .xva.strip[.xva.ZR;.xva.CDS`BANK]; .xva.SF*.xva.TAU*sum s*avg each D*IM}
+/ gap risk: the move over the margin period against the IM called before it
+.xva.lagval:{[th;ns;k] .xva.nsvat[th;ns;.xva.JL[.xva.CSA[ns]`D] k;.xva.GRID k]}
+.xva.imgap:{[th;ns;IM] V:.xva.nsvals[th;ns]; dv:{[th;ns;V;k] V[.xva.JG k]-.xva.lagval[th;ns;k]}[th;ns;V] each til .xva.K;
+  b:dv>IM; `breach`gap!(avg raze b;avg raze b*dv-IM)}
+/ contingent collateral: the bank is downgraded at t_k, its threshold goes to zero and it must post IM
+.xva.contingent:{[th;ns;IM;k] c:.xva.CSA ns; V:.xva.nsvals[th;ns] .xva.JG k;
+  o:(IM[k]+0f|neg[V]-c`M)-0f|neg[V]-c[`H]+c`M; `mean`p99!(avg o;asc[o] -1+.var.m[.01;.xva.N])}
+/ differential discounting: E[D(0,t) C(t)], the collateral we hold; its PV01 prices the CSA's collateral rate
+.xva.collbal:{[th;ns] .ad.reset[]; t:.ad.leaf th; csa:.xva.CSA ns;
+  {[t;ns;csa;k] w:.ad.V last .xva.expo[t;ns;k;csa]; v:.ad.V .xva.nsv[t;ns;.xva.JG k;.xva.GRID k]; avg (.ad.V .xva.disc[t;k])*v-w}[t;ns;csa] each til .xva.K}
 
 / ======================= SA-CVA: MAR50, delta only, no hedges =======================
 .xva.IRW:.0111 .0093 .0074 .0074; .xva.FXW:.11;                               / 1y 2y 5y 10y; FX
