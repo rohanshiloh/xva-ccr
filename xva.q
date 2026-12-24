@@ -308,7 +308,7 @@ system"l ad.q"; system"l var.q";
 / ======================= the gate: a new trade against the limits, by how it moves them =======================
 / A trade passes a limit if it ends inside it, or if it does not make a breach worse: a hedge is never refused.
 .xva.mkt:{[dz;fx;ds] (.xva.ZR+dz;.xva.S0*fx;.xva.CDS+ds)}                     / a market: curve, spot, spreads
-.xva.CRASH:.xva.mkt[-.0075;.95;.015];                                        / the trilogy's shared shock, on this book
+.xva.CRASH:.xva.mkt[-.0075;.95;.015];                                        / the series' shared shock, on this book
 / CS01 and peak PFE for one counterparty in a given market
 .xva.lim1:{[mk;ns] th:.xva.theta . mk; g:last .ad.lg[.xva.f;th]; J:.xva.NS!.xva.jac[mk 0] each mk[2] .xva.NS;
   `cs01`pfe!(1e-4*sum (.xva.cs[g;J]) .xva.NS?ns;max .xva.prof[th;ns;.xva.CSA ns]`PFE)}

@@ -446,7 +446,7 @@ def reseed(seed, f):                                                            
 # ======================= the gate: a new trade against the limits, by how it moves them =======================
 LIM = dict(ACME=(200., 5e6), BOREAL=(300., 5e6), CORVO=(100., 2e6))             # CS01 $/bp, peak PFE
 def mkt(dz, fx, ds): return (ZR + dz, S0*fx, {c: [s + ds for s in CDS[c]] for c in CDS})
-CRASH = mkt(-.0075, .95, .015)                                                   # the trilogy's shared shock, on this book
+CRASH = mkt(-.0075, .95, .015)                                                   # the series' shared shock, on this book
 def lim1(mk, ns):
     th = theta(*mk); g = cvagrad(th)[1]; J = {}
     for c in NS:
