@@ -217,6 +217,38 @@ system"l ad.q"; system"l var.q";
 / contingent collateral: the bank is downgraded at t_k, its threshold goes to zero and it must post IM
 .xva.contingent:{[th;ns;IM;k] c:.xva.CSA ns; V:.xva.nsvals[th;ns] .xva.JG k;
   o:(IM[k]+0f|neg[V]-c`M)-0f|neg[V]-c[`H]+c`M; `mean`p99!(avg o;asc[o] -1+.var.m[.01;.xva.N])}
+/ ======================= ratings: a one-year matrix, and every date inside it =======================
+/ S&P's average one-year transitions, in % (CreditMetrics, 1997, table 1.8). P is the same with rows that add to 1.
+.rt.R:`AAA`AA`A`BBB`BB`B`CCC`D;
+.rt.P0:(90.81 8.33 .68 .06 .12 0 0 0;.7 90.65 7.79 .64 .06 .14 .02 0;.09 2.27 91.05 5.52 .74 .26 .01 .06;.02 .33 5.95 86.93 5.3 1.17 .12 .18;
+  .03 .14 .67 7.73 80.53 8.84 1 1.06;0 .11 .24 .43 6.48 83.46 4.07 5.2;.22 0 .22 1.3 2.38 11.24 64.86 19.79;0 0 0 0 0 0 0 100f);
+.rt.P:.rt.P0%sum each .rt.P0;
+.rt.eye:{"f"$n=/:n:til x}
+/ log A = 2(Z + Z^3/3 + Z^5/5 + ...), Z = (A-I) inv(A+I). The state is (the power; the sum; its order)
+.rt.log:{[A] I:.rt.eye count A; Z:(A-I) mmu inv A+I;
+  s:{[W;s] T:s[0] mmu W; k:2+s 2; (T;s[1]+T%k;k)}[Z mmu Z]/[{1e-17<(max raze abs x 0)%x 2};(Z;Z;1f)]; 2*s 1}
+/ exp A: halve A until it is small, add up the series, then square as many times as it was halved
+.rt.exp:{[A] n:0|1+ceiling 2 xlog 1e-300|max sum each abs A; I:.rt.eye count A;
+  s:{[B;s] T:(s[0] mmu B)%s 2; (T;s[1]+T;1+s 2)}[A%2 xexp n]/[18;(I;I;1f)]; {x mmu x}/[n;s 1]}
+/ row[a;i]: the nearest row to a with sum 0 and nothing negative off the diagonal: subtract one number, cut at zero
+.rt.row:{[a;i] f:{[a;i;l] @[0f|a-l;i;:;a[i]-l]}[a;i];
+  f avg {[f;b] m:avg b; $[0<sum f m;(m;b 1);(b 0;m)]}[f]/[60;-1 1f*max abs a]}
+.rt.gen:{[P] L:.rt.log P; .rt.row'[L;til count L]}                              / the nearest generator to log P
+.rt.at:{[G;t] .rt.exp G*t}                                                      / transitions over t years, any t
+/ trig[G;i;j;t]: the chance that rating i has touched rating j or worse by time t. States j and beyond are made to absorb
+.rt.trig:{[G;i;j;t] n:count G; 1-sum j#.rt.at[@[G;j _ til n;:;(n-j;n)#0f];t] i}
+/ clock[G;i;pd;T]: how many times faster than history time must run for rating i to default by T with probability pd
+.rt.clock:{[G;i;pd;T] avg {[G;i;pd;T;b] m:avg b; $[pd>last .rt.at[G;m*T] i;(m;b 1);(b 0;m)]}[G;i;pd;T]/[50;0 100f]}
+.rt.G:.rt.gen .rt.P;
+
+/ the extra collateral a downgrade would call, on every path and date: threshold to zero, and IM posted
+.xva.contall:{[th;ns;IM] c:.xva.CSA ns; V:.xva.nsvals[th;ns] .xva.JG; (IM+0f|neg[V]-c`M)-0f|neg[V]-c[`H]+c`M}
+/ the trigger's price: funding that collateral on the dates when the bank has been downgraded and nobody has defaulted
+.xva.trigcost:{[th;ns;IM;G;i;j] o:.xva.contall[th;ns;IM]; .ad.reset[]; t:.ad.leaf th; D:{[t;k] .ad.V .xva.disc[t;k]}[t] each til .xva.K;
+  p:{[G;i;j;t] .rt.trig[G;i;j;t]-last .rt.at[G;t] i}[G;i;j] each .xva.GRID;    / downgraded, not defaulted
+  .xva.SF*.xva.TAU*sum p*(1_(.xva.Q th .xva.HIX ns))*avg each D*o}
+/ expected call over the first year: the chance of the downgrade in each quarter times the mean outflow then
+.xva.trigcall:{[th;ns;IM;G;i;j] o:4#avg each .xva.contall[th;ns;IM]; sum o*deltas .rt.trig[G;i;j] each 4#.xva.GRID}
 / differential discounting: E[D(0,t) C(t)], the collateral we hold; its PV01 prices the CSA's collateral rate
 .xva.collbal:{[th;ns] .ad.reset[]; t:.ad.leaf th; csa:.xva.CSA ns;
   {[t;ns;csa;k] w:.ad.V last .xva.expo[t;ns;k;csa]; v:.ad.V .xva.nsv[t;ns;.xva.JG k;.xva.GRID k]; avg (.ad.V .xva.disc[t;k])*v-w}[t;ns;csa] each til .xva.K}

@@ -258,6 +258,43 @@ def contingent(th, ns, IMV, k=3):                                               
     now = np.maximum(-V - c['H'] - c['M'], 0); after = np.maximum(-V - c['M'], 0) + IMV[k]
     o = after - now; m = math.ceil(N*.99 - 1e-9) - 1
     return dict(mean=float(o.mean()), p99=float(np.sort(o)[m]))
+# ---- ratings: S&P's average one-year transitions, in % (CreditMetrics, 1997, table 1.8)
+RT = 'AAA AA A BBB BB B CCC D'.split()
+RP0 = np.array([[90.81, 8.33, .68, .06, .12, 0, 0, 0], [.7, 90.65, 7.79, .64, .06, .14, .02, 0], [.09, 2.27, 91.05, 5.52, .74, .26, .01, .06], [.02, .33, 5.95, 86.93, 5.3, 1.17, .12, .18],
+                [.03, .14, .67, 7.73, 80.53, 8.84, 1, 1.06], [0, .11, .24, .43, 6.48, 83.46, 4.07, 5.2], [.22, 0, .22, 1.3, 2.38, 11.24, 64.86, 19.79], [0, 0, 0, 0, 0, 0, 0, 100.]])
+RP = RP0/RP0.sum(1)[:, None]
+def rlog(A):                                                                     # 2(Z + Z^3/3 + ...), Z = (A-I) inv(A+I)
+    I_ = np.eye(len(A)); Z = (A - I_) @ np.linalg.inv(A + I_); W_ = Z @ Z; T_, S_, k = Z, Z, 1.
+    while abs(T_).max()/k > 1e-17: T_ = T_ @ W_; k += 2; S_ = S_ + T_/k
+    return 2*S_
+def rexp(A):                                                                     # halve, add up the series, square back
+    n = max(0, 1 + math.ceil(math.log2(max(1e-300, abs(A).sum(1).max())))); B_ = A/2**n; T_ = S_ = np.eye(len(A))
+    for k in range(1, 19): T_ = T_ @ B_/k; S_ = S_ + T_
+    for _ in range(n): S_ = S_ @ S_
+    return S_
+def rrow(a, i):                                                                  # the nearest row with sum 0 and no negative rate
+    f = lambda l: np.where(np.arange(len(a)) == i, a - l, np.maximum(0, a - l)); lo, hi = -abs(a).max(), abs(a).max()
+    for _ in range(60):
+        mm = (lo + hi)/2
+        if f(mm).sum() > 0: lo = mm
+        else: hi = mm
+    return f((lo + hi)/2)
+def rgen(P_): L_ = rlog(P_); return np.array([rrow(L_[i], i) for i in range(len(L_))])
+def rat(G, t): return rexp(G*t)                                                  # transitions over t years, any t
+def rtrig(G, i, j, t): H_ = G.copy(); H_[j:] = 0; return 1 - rat(H_, t)[i, :j].sum()   # touched rating j or worse by t
+def rclock(G, i, pd, T):                                                         # how much faster than history time must run
+    lo, hi = 0., 100.
+    for _ in range(50):
+        mm = (lo + hi)/2
+        if pd > rat(G, mm*T)[i, -1]: lo = mm
+        else: hi = mm
+    return (lo + hi)/2
+RG = rgen(RP)
+def contall(th, ns, IMV): c = CSA[ns]; V = nsvals(th, ns)[JG]; return np.maximum(-V - c['M'], 0) + IMV - np.maximum(-V - c['H'] - c['M'], 0)
+def trigcost(th, ns, IMV, G, i, j):                                              # funding the extra collateral once downgraded
+    o = contall(th, ns, IMV); tp = Tape(); t = tp.leaf(th); D = np.array([tp.v(disc(tp, t, k)) for k in range(K)])
+    p = np.array([rtrig(G, i, j, t_) - rat(G, t_)[i, -1] for t_ in GRID]); return SF*TAU*np.sum(p*Q(th[HIX[ns]])[1:]*(D*o).mean(1))
+def trigcall(th, ns, IMV, G, i, j): o = contall(th, ns, IMV)[:4].mean(1); return np.sum(o*np.diff([0] + [rtrig(G, i, j, t) for t in GRID[:4]]))
 def collbal(th, ns):                                                             # E[D(0,t) C(t)]: the collateral we hold, discounted
     tp = Tape(); t = tp.leaf(th); out = []
     for k in range(K):
@@ -603,6 +640,12 @@ if __name__ == '__main__':
         R['im'][c]['pv01'] = -1e-4*TAU*sum(R['im'][c]['cb'])
         z = withim(c, IM); z['H'] = 0.; R['im'][c]['cva1z'] = cvaval_csa(th, c, z)               # UMR terms: no VM threshold
         print('im', c, {k: (round(v) if isinstance(v, float) else v) for k, v in R['im'][c].items() if k not in ('eim', 'ee0', 'ee1', 'cb', 'im3')})
+    # ratings: the generator, the trigger and its price
+    pdb = 1 - Q(H['BANK'])[20]; kap = rclock(RG, 2, pdb, 5.); L_ = rlog(RP); R['rt'] = dict(G=RG.tolist(), clock=kap, neg=int((L_*(1 - np.eye(8)) < -1e-15).sum()), err=float(abs(rexp(RG) - RP).max()))
+    R['rt']['hit'] = {t: [rtrig(RG*c, 2, 3, t) for c in (1, kap)] for t in (.25, 1, 2, 5)}; R['rt']['there5'] = rat(RG, 5.)[2, 3:].sum()
+    for c in ('BOREAL', 'CORVO'):
+        IM = imcube(th, c); R['rt'][c] = [[trigcall(th, c, IM, RG*x, 2, 3), trigcost(th, c, IM, RG*x, 2, 3)] for x in (1, kap)]
+    print('ratings', {k: v for k, v in R['rt'].items() if k != 'G'})
     # settlement
     R['settle'] = {t['id']: dict(ns=t['ns'], **settle(t)) for t in TR if t['typ'] == 'fxf'}; print('settle', R['settle'])
     # data for the page: values of each netting set on 300 paths, at t_k and t_k-δ, in $k

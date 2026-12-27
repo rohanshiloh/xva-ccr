@@ -9,6 +9,7 @@ Part II of **Day, Life, Order, Path & Cash in q/KDB+**: I. Day, [*Market Risk Va
 - EE, ENE, PFE 97.5%, EPE, effective EPE and EAD
 - hazards stripped from CDS spreads; CVA, DVA and FVA; Hull–White wrong-way risk
 - initial margin: SIMM-style IM from per-path sensitivities, CVA with IM, gap risk, MVA, and contingent collateral on a downgrade trigger
+- the rating generator: the matrix log of a one-year transition table, repaired to the nearest valid one, run at any horizon to price the downgrade trigger on history's clock and on the CDS market's
 - differential discounting: what each CSA's collateral terms are worth
 - the margin period of risk stretched by CRE52's rules (trade count, illiquid collateral, disputes) and by internal add-ons for aged payments and concentration
 - scarce resources per counterparty: SA-CCR EAD and RWA, leverage exposure, NSFR stable funding, and their annual cost
@@ -28,7 +29,7 @@ Read the paper: [rohanshiloh.github.io/xva-ccr/xVA.html](https://rohanshiloh.git
 |---|---|
 | `xVA.html` | The paper, with interactive figures, the source and the labs |
 | `xva.q` | The library: simulation, book, credit, exposure, CVA on the tape, wrong-way risk, SA-CVA, oversight |
-| `dump.q` | 95 tests, each PASS or FAIL |
+| `dump.q` | 107 tests, each PASS or FAIL |
 | `mirror.py` | `xva.q` in NumPy, with the tape in Python; every number in the paper comes from it |
 | `xva_check.py` | q against NumPy, QuantLib and the mirror, through PyKX |
 
@@ -50,7 +51,7 @@ cd ~/Code/xva-ccr && python3 xva_check.py
 
 ## Status
 
-`q dump.q` passes all 95 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
+`q dump.q` passes all 107 tests on KDB-X 5.0, and `xva_check.py` passes against NumPy, QuantLib and the mirror. q agrees with `mirror.py` to 2e-7 or better, the paths and martingales digit for digit, and the Hull–White bonds with QuantLib to 4e-12.
 
 ## Related
 

@@ -75,6 +75,18 @@ CV:.xva.cvastr th;                                                          / CV
 .t.run["MVA, CORVO";{abs 45989.80496275043-.xva.mva[IMC;th;`CORVO]};1e-4];
 .t.run["gap: CORVO's IM breached on 0.0075% of dates";{r:.xva.imgap[th;`CORVO;IMC]; $[r[`breach]<.01;abs 7.5e-05-r`breach;1f]};5e-5];
 .t.run["contingent: BOREAL's 99% outflow at 1y";{abs 3146977.8710769406-(.xva.contingent[th;`BOREAL;IMB;3])`p99};1e-3];
+.t.run["ratings: exp undoes log";{max raze abs .rt.P-.rt.exp .rt.log .rt.P};1e-14];
+.t.run["ratings: the raw log has 7 negative rates";{L:.rt.log .rt.P; $[7=sum raze -1e-15>L*not .rt.eye 8;abs -0.00031003776106323857-min raze L*not .rt.eye 8;1f]};1e-12];
+.t.run["ratings: nearest row, by hand";{max abs (-0.11 0 0.11)-.rt.row[-0.1 -0.02 0.12;0]};1e-15];
+.t.run["ratings: G is a generator";{$[0f>min raze .rt.G*not .rt.eye 8;1f;max abs sum each .rt.G]};1e-15];
+.t.run["ratings: G gives the year back to 0.024%";{abs 0.00023570854738879713-max raze abs .rt.P-.rt.exp .rt.G};1e-12];
+.t.run["ratings: four quarters make a year";{q:.rt.at[.rt.G;.25]; max raze abs (q mmu q mmu q mmu q)-.rt.at[.rt.G;1f]};1e-14];
+.t.run["trigger: A touches BBB in five years";{abs 0.28554131893907175-.rt.trig[.rt.G;2;3;5f]};1e-12];
+.t.run["trigger: the market's clock runs 3.37 times";{abs 3.3748215918934843-.rt.clock[.rt.G;2;1-last .xva.Q .xva.strip[.xva.ZR;.xva.CDS`BANK];5f]};1e-9];
+.t.run["trigger: the call at 1y is the contingent one";{abs (avg .xva.contall[th;`BOREAL;IMB] 3)-(.xva.contingent[th;`BOREAL;IMB;3])`mean};1e-6];
+.t.run["trigger: BOREAL's clause, history's clock";{abs 4905.079260351428-.xva.trigcost[th;`BOREAL;IMB;.rt.G;2;3]};1e-6];
+.t.run["trigger: BOREAL's clause, the market's";{abs 12764.194830395058-.xva.trigcost[th;`BOREAL;IMB;.rt.G*3.3748215918934843;2;3]};1e-5];
+.t.run["trigger: CORVO's expected call in year one";{abs 206657.49596577877-.xva.trigcall[th;`CORVO;IMC;.rt.G;2;3]};1e-5];
 .t.run["CSA: CORVO's collateral-rate PV01";{abs -24.452922958427013-neg 1e-4*.xva.TAU*sum .xva.collbal[th;`CORVO]};1e-6];
 .t.run["SFT: the securities loan's EE";{abs 27907.981568269177-.xva.sfts[0 0f][`SL1;`EE]};1e-6];
 .t.run["SFT: DOVER's PFE 99%, two agreements";{abs 704924.0251033641-.xva.sfts[0 0f][`DOVER;`PFE]};1e-6];
